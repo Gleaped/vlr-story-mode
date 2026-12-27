@@ -309,7 +309,8 @@ static void use_common(use_fn real_use, unsigned program) {
         read_settings();
         DWORD front = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &front);
-        BOOL down = front == GetCurrentProcessId() && GetAsyncKeyState(VK_F9) < 0;
+        SHORT key = GetAsyncKeyState(VK_F9);  // The lowest bit is a tap since the last look.
+        BOOL down = front == GetCurrentProcessId() && (key & 0x8001);
         if (down && !held) {
             enabled = !enabled;
             WritePrivateProfileStringA("Visuals", "ImproveShaders", enabled ? "1" : "0", ini);
