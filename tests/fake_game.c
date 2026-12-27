@@ -1,0 +1,51 @@
+// Stand-in for ze2.exe: real Lua 5.1, the byte patterns the plugin looks for,
+// and just enough of the game's script tables to exercise story.lua.
+#include <stdio.h>
+#include <windows.h>
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+
+lua_State *g_state;
+__attribute__((noinline, noclone)) int __cdecl g_pcall(lua_State *L, int a, int r, int e) { return lua_pcall(L, a, r, e); }
+
+__asm__(
+    ".text\n"
+    "fake_state:\n"
+    ".byte 0x8B,0x85,0xE4,0xFE,0xFF,0xFF,0x85,0xC0,0x74,0x09,0x50\n"
+    ".fill fake_state + 0x18 - ., 1, 0x90\n"
+    ".byte 0x8B,0x35\n .long _g_state\n"
+    ".fill fake_state + 0x34 - ., 1, 0x90\n"
+    "call _g_pcall\n"
+    ".fill fake_state + 0x4E - ., 1, 0x90\n"
+    "call _lua_tolstring\n"
+    "fake_load:\n"
+    ".byte 0x8A,0x01,0x41,0x84,0xC0,0x75,0xF9,0x68\n"
+    ".fill fake_load + 0x17 - ., 1, 0x90\n"
+    "call _luaL_loadbuffer\n");
+
+int main(void) {
+    freopen("out.txt", "w", stdout);
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("args: %ls\n", GetCommandLineW());
+    g_state = luaL_newstate();
+    luaL_openlibs(g_state);
+    if (luaL_dofile(g_state, "game.lua")) { printf("%s\n", lua_tostring(g_state, -1)); return 1; }
+    WNDCLASSA wc = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "CIrrDeviceWin32",
+                    .hbrBackground = (HBRUSH)(COLOR_APPWORKSPACE + 1)};
+    RegisterClassA(&wc);
+    HWND w = CreateWindowExA(0, wc.lpszClassName, "fake", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, 0, 0, 0, 0);
+    SetForegroundWindow(w);
+    int top = lua_gettop(g_state);
+    for (int i = 0; i < 700; i++) {
+        lua_getglobal(g_state, "frame");
+        lua_pushinteger(g_state, i);
+        if (g_pcall(g_state, 1, 0, 0)) { printf("frame error: %s\n", lua_tostring(g_state, -1)); return 1; }
+        if (lua_gettop(g_state) != top) { printf("STACK LEAK\n"); return 2; }
+        MSG m;
+        while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+        Sleep(20);
+    }
+    printf("done\n");
+    return 0;
+}

@@ -3,8 +3,7 @@
 // Steam launch options:  "<path>\VLRLauncher.exe" %command%
 // Steam expands %command% to the stock Launcher.exe, which tells us where the
 // game is and what to run when the player asks for the original selector.
-#define _WIN32_WINNT 0x0601
-#include <windows.h>
+#include "common.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stdarg.h>
@@ -17,7 +16,7 @@
 
 static wchar_t g_log_path[PATH_CAP];
 
-static void log_line(const wchar_t *fmt, ...) {
+void log_line(const wchar_t *fmt, ...) {
     if (!g_log_path[0]) return;
     FILE *f = _wfopen(g_log_path, L"a, ccs=UTF-8");
     if (!f) return;
@@ -86,7 +85,7 @@ static void build_game_args(const wchar_t *settings, const wchar_t *own_ini,
     int render = GetPrivateProfileIntW(s, L"render", 0, settings);
     int window = GetPrivateProfileIntW(s, L"window", 1, settings);
     // The guide panel needs a borderless game window, not exclusive fullscreen.
-    if (GetPrivateProfileIntW(L"Launcher", L"ForceBorderless", 0, own_ini)) window = 0;
+    if (GetPrivateProfileIntW(L"Launcher", L"ForceBorderless", 1, own_ini)) window = 0;
     // The file stores 0 borderless, 1 windowed, 2 fullscreen; the game expects
     // 2 borderless, 1 windowed, 0 fullscreen.
     int window_arg = window == 2 ? 0 : window == 1 ? 1 : 2;
@@ -171,20 +170,81 @@ static void back_up_saves(const wchar_t *settings_dir, const wchar_t *data_dir) 
     }
 }
 
-static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t *dir, DWORD *code) {
+// Number of the most recently written save slot, or 0 if there are none.
+static int newest_slot(const wchar_t *settings_dir) {
+    wchar_t pattern[PATH_CAP];
+    WIN32_FIND_DATAW fd;
+    FILETIME newest = {0};
+    int slot = 0;
+    if (!join(pattern, settings_dir, L"\\VLR\\english\\VLRE_SaveData*_01.dat")) return 0;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        int n = _wtoi(fd.cFileName + wcslen(L"VLRE_SaveData"));
+        if (n > 0 && CompareFileTime(&fd.ftLastWriteTime, &newest) > 0) {
+            newest = fd.ftLastWriteTime;
+            slot = n;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return slot;
+}
+
+static VlrShared *create_shared(DWORD pid) {
+    wchar_t name[64];
+    _snwprintf(name, 64, VLRSM_MAP_NAME, pid);
+    // Kept open for the launcher's lifetime.
+    HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(VlrShared), name);
+    return map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(VlrShared)) : NULL;
+}
+
+// Loads the plugin into the game before the game starts running.
+static BOOL load_plugin(HANDLE process, const wchar_t *dll) {
+    SIZE_T size = (wcslen(dll) + 1) * sizeof(wchar_t);
+    void *remote = VirtualAllocEx(process, NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!remote) return FALSE;
+    DWORD module = 0;
+    if (WriteProcessMemory(process, remote, dll, size, NULL)) {
+        FARPROC load = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW");
+        HANDLE t = CreateRemoteThread(process, NULL, 0, (LPTHREAD_START_ROUTINE)(void *)load, remote, 0, NULL);
+        if (t) {
+            if (WaitForSingleObject(t, 15000) == WAIT_OBJECT_0) GetExitCodeThread(t, &module);
+            CloseHandle(t);
+        }
+    }
+    if (module) VirtualFreeEx(process, remote, 0, MEM_RELEASE);
+    return module != 0;
+}
+
+// Runs a program and stays alive until it closes, so Steam keeps counting the
+// game as running. With `plugin`, also adds the in-game features.
+static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t *dir,
+                         const wchar_t *plugin, const wchar_t *own_ini, int slot, DWORD *code) {
     wchar_t cmd[PATH_CAP * 2];
     _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" %ls", exe, args);
     cmd[PATH_CAP * 2 - 1] = 0;
     log_line(L"Starting %ls", cmd);
     STARTUPINFOW si = {.cb = sizeof si};
     PROCESS_INFORMATION pi;
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, plugin ? CREATE_SUSPENDED : 0, NULL, dir, &si, &pi)) {
         log_line(L"Could not start it (error %lu)", GetLastError());
         return FALSE;
     }
-    CloseHandle(pi.hThread);
     DWORD begin = GetTickCount();
-    // Stay alive until the game closes so Steam keeps counting it as running.
+    if (plugin) {
+        VlrShared *shared = create_shared(pi.dwProcessId);
+        BOOL loaded = FALSE;
+        if (shared) {
+            shared->text_delay = text_delay_for_speed(GetPrivateProfileIntW(L"Text", L"SpeedPercent", 100, own_ini));
+            shared->autoload_slot = slot;
+            shared->magic = VLRSM_MAGIC;
+            loaded = load_plugin(pi.hProcess, plugin);
+        }
+        log_line(loaded ? L"Plugin loaded, save slot to open: %d" : L"Plugin NOT loaded; the game runs without it (slot %d)", slot);
+        ResumeThread(pi.hThread);
+        if (loaded) run_overlay(pi.hProcess, pi.dwProcessId, shared, own_ini);
+    }
+    CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, code);
     CloseHandle(pi.hProcess);
@@ -230,7 +290,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     if (want_selector) {
         log_line(L"Shift held: opening the original selector");
         join(exe, game_dir, L"\\Launcher.exe");
-        return run_and_wait(exe, L"", game_dir, &code) ? (int)code : 1;
+        return run_and_wait(exe, L"", game_dir, NULL, NULL, 0, &code) ? (int)code : 1;
     }
 
     // Without these the game would hand control back to Steam, which reopens the selector.
@@ -243,7 +303,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     build_game_args(settings, own_ini, args, 512);
     join(exe, game_dir, L"\\ze2.exe");
-    if (!run_and_wait(exe, args, game_dir, &code)) {
+    wchar_t plugin[PATH_CAP];
+    BOOL use_plugin = GetPrivateProfileIntW(L"Launcher", L"UsePlugin", 1, own_ini) &&
+                      join(plugin, own_dir, L"\\VLRStoryMode.dll") && is_file(plugin);
+    int slot = GetPrivateProfileIntW(L"Launcher", L"LoadLatestSave", 1, own_ini) ? newest_slot(settings_dir) : 0;
+    if (!run_and_wait(exe, args, game_dir, use_plugin ? plugin : NULL, own_ini, slot, &code)) {
         MessageBoxW(NULL, L"Virtue's Last Reward could not be started. Details are in "
                           L"%LOCALAPPDATA%\\VLRLauncher\\launcher.log.",
                     L"VLR Launcher", MB_ICONERROR);
