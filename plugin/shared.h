@@ -2,7 +2,7 @@
 #pragma once
 #include <windows.h>
 
-#define VLRSM_MAGIC 0x34534C56  // "VLS4"
+#define VLRSM_MAGIC 0x35534C56  // "VLS5"
 #define VLRSM_MAP_NAME L"Local\\VLRStoryMode_%lu"
 
 enum { ST_WAITING, ST_READY, ST_NO_PATTERN, ST_HOOK_FAILED };
@@ -23,6 +23,9 @@ typedef struct {
     volatile LONG autoload_slot;  // Save slot to load at the title screen, or 0.
     volatile DWORD panel_in_use;  // GetTickCount, renewed while the controller belongs to the panel, else 0.
     volatile LONG solve;          // 1 or 2 to solve the open puzzle with that answer; the plugin clears it.
+    volatile LONG skip_maps;      // 1 to cut the walks across the map short.
+    volatile LONG skip_seen;      // 1 to fast-forward by itself where the game allows it.
+    volatile LONG fix_lips;       // Read once, at the start.
     volatile RECT panel;          // Where the panel is on screen; empty while it is closed.
     volatile LONG keys[4];        // The guide's key combination, main key last.
     // Plugin to launcher.

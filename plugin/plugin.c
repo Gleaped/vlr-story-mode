@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../third_party/minhook/include/MinHook.h"
+#include "lips.h"
 #include "pads.h"
 #include "shared.h"
 #include "story_lua.h"
@@ -44,9 +45,9 @@ static void publish(const char *text) {
 
 static void tick(void *L) {
     static char last[64];
-    char head[96], script[sizeof STORY_LUA + 96];
-    snprintf(head, sizeof head, "local DELAY, SLOT, SOLVE = %ld, %ld, %ld ", shared->text_delay, shared->autoload_slot,
-             InterlockedExchange(&shared->solve, 0));
+    char head[128], script[sizeof STORY_LUA + 128];
+    snprintf(head, sizeof head, "local DELAY, SLOT, SOLVE, MAPS, SEEN = %ld, %ld, %ld, %ld, %ld ", shared->text_delay, shared->autoload_slot,
+             InterlockedExchange(&shared->solve, 0), shared->skip_maps, shared->skip_seen);
     int size = snprintf(script, sizeof script, "%s%s", head, STORY_LUA);
 
     // Leave the Lua stack as we found it without needing lua_settop: a function
@@ -255,6 +256,7 @@ static DWORD WINAPI start(void *self) {
     }
     log_line("ready");
     shared->status = ST_READY;
+    if (shared->fix_lips) fix_lips(text, size, log_line);
 
     HWND window = NULL;
     for (int i = 0; i < 600 && !window; i++) { Sleep(100); EnumWindows(find_window, (LPARAM)&window); }

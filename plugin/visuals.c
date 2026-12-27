@@ -43,7 +43,7 @@ static const float DEFAULTS[TUNE] = {
     -0.45f, 0.60f, 0.66f, 1.00f,  // direction to the main light (view space), exposure
     0.00f, 0.15f, 0.88f, 0.00f,   // debug view, shading on scenery, where highlights start to roll off
 };
-static float tune[TUNE];
+static float tune[TUNE];  // Filled by improve_visuals, so a missing ini still gives the defaults.
 static BOOL enabled = TRUE;
 
 #define SETTINGS_DECL "\nuniform vec4 vlrTune[4];\n"
@@ -119,11 +119,9 @@ static const char FRAGMENT_CODE[] =
     "  float wrap = vlrTune[0].z;\n"
     "  float key = clamp((dot(B, L) + wrap) / (1.0 + wrap), 0.0, 1.0);\n"
     "  float sky = 0.5 + 0.5 * B.y;\n"
-    // Mostly takes light away from what turns from the lamp; the painted colours are
-    // already bright, so adding much would wash them out.
-    "  float light = (1.0 + vlrTune[0].y * 1.2 * (0.75 * key + 0.25 * sky - 0.8)) * vlrTune[2].w;\n"
-    // Shadows lean very slightly cool and lights warm, which reads as depth. Skin is the
-    // exception: a neutral shadow turns it grey, so it gets a lighter, warm one instead.
+    // Surfaces facing the player keep the game's own colour (0.6 is about what they get from
+    // these lights), so shading adds depth without repainting anybody.
+    "  float light = (1.0 + vlrTune[0].y * 1.2 * (0.75 * key + 0.25 * sky - 0.6)) * vlrTune[2].w;\n"
     "  float skin = vlrIsSkin(base);\n"
     // The highlights painted on cheeks and noses are white: they count as skin if skin surrounds them.
     "  float white = smoothstep(0.55, 0.75, min(base.r, min(base.g, base.b))) * vlrSkin;\n"
@@ -136,17 +134,17 @@ static const char FRAGMENT_CODE[] =
     "   skin = max(skin, white * smoothstep(3.0, 6.0, around));\n"
     "  }\n"
     "  skin *= vlrSkin;\n"
+    // Skin takes lighter shadows, kept a touch warm: a neutral one looks grey on it.
     "  float shade = clamp(1.0 - light, 0.0, 1.0);\n"
-    "  light += shade * 0.4 * skin;\n"
-    "  vec3 tint = mix(vec3(0.96, 0.98, 1.05), vec3(1.02, 1.0, 0.98), max(key, skin));\n"
-    "  tint *= mix(vec3(1.0), vec3(1.12, 0.92, 0.84), skin * clamp(shade * 2.0, 0.0, 1.0));\n"
+    "  light = mix(light, 1.0 - shade * 0.6 + max(light - 1.0, 0.0) * 0.5, skin);\n"
+    "  vec3 tint = mix(vec3(1.0), vec3(1.02, 0.99, 0.965), skin * clamp(shade * 2.5, 0.0, 1.0));\n"
     "  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);\n"
-    "  float rim = fres * smoothstep(-0.3, 0.9, N.y) * vlrTune[0].w;\n"
+    "  float rim = fres * smoothstep(-0.3, 0.9, N.y) * vlrTune[0].w * (1.0 - 0.6 * skin);\n"
     "  float spec = pow(max(dot(B, normalize(L + V)), 0.0), vlrTune[1].y) * vlrTune[1].x * key;\n"
     "  vec3 lit = base * light * tint;\n"
     "  lit += (rim + spec) * mix(vec3(dot(base, vec3(0.3, 0.59, 0.11))), base, 0.5);\n"
     // Roll off softly instead of clipping, and keep the hue while doing so.
-    "  float top = max(lit.r, max(lit.g, max(lit.b, 1e-4))), knee = vlrTune[3].z;\n"
+    "  float top = max(lit.r, max(lit.g, max(lit.b, 1e-4))), knee = min(0.995, max(vlrTune[3].z, max(base.r, max(base.g, base.b))));\n"
     "  if (top > knee) lit *= (knee + (1.0 - knee) * (1.0 - exp((knee - top) / (1.0 - knee)))) / top;\n"
     "  outColor.rgb = clamp(mix(outColor.rgb, lit, amount), 0.0, 1.0);\n"
     "  if (vlrTune[3].x > 0.5) outColor.rgb = vlrTune[3].x > 1.5 ? vec3(vlrSkin, light * 0.5, rim) : N * 0.5 + 0.5;\n"
@@ -195,6 +193,35 @@ static char *improve(const char *text, BOOL *fragment) {
     return out;
 }
 
+// The pair for 3D models only works together, and a driver can accept each half and
+// still refuse the two. If so, both get the game's own source back.
+static struct { unsigned shader; char *original; } pair[2];
+
+static void check_pair(source_fn real_source) {
+    unsigned (WINAPI *create)(void) = (void *)real_get_proc("glCreateProgram");
+    void (WINAPI *attach)(unsigned, unsigned) = (void *)real_get_proc("glAttachShader");
+    void (WINAPI *link)(unsigned) = (void *)real_get_proc("glLinkProgram");
+    void (WINAPI *drop)(unsigned) = (void *)real_get_proc("glDeleteProgram");
+    void (WINAPI *compile)(unsigned) = (void *)real_get_proc("glCompileShader");
+    info_fn get = (info_fn)(void *)real_get_proc("glGetProgramiv");
+    int ok = 0;
+    unsigned program = create && attach && link && drop && compile && get ? create() : 0;
+    if (program) {
+        attach(program, pair[0].shader);
+        attach(program, pair[1].shader);
+        link(program);
+        get(program, 0x8B82, &ok);
+        drop(program);
+    }
+    say("model shaders together: %s", ok ? "fine" : "refused");
+    for (int i = 0; i < 2 && !ok; i++) {
+        const char *text = pair[i].original;
+        real_source(pair[i].shader, 1, &text, NULL);
+        if (compile) compile(pair[i].shader);
+    }
+    for (int i = 0; i < 2; i++) { free(pair[i].original); pair[i].original = NULL; }
+}
+
 static void source_common(source_fn real_source, unsigned shader, int count, const char **text, const int *lengths) {
     size_t size = 1;
     for (int i = 0; i < count; i++) size += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(text[i]);
@@ -226,6 +253,13 @@ static void source_common(source_fn real_source, unsigned shader, int count, con
         for (int i = 0; ok && fragment && i < 2; i++)
             if (!ours[i].shader) { ours[i].shader = shader; break; }
         if (!ok) real_source(shader, count, text, lengths);
+        if (ok && !strstr(whole, "uRatio")) {
+            free(pair[fragment].original);
+            pair[fragment].shader = shader;
+            pair[fragment].original = whole;
+            whole = NULL;
+            if (pair[0].original && pair[1].original) check_pair(real_source);
+        }
     } else real_source(shader, count, text, lengths);
     free(better);
     free(whole);
@@ -243,6 +277,7 @@ static void read_settings(void) {
     if (!GetFileAttributesExA(ini, GetFileExInfoStandard, &a) || !CompareFileTime(&a.ftLastWriteTime, &seen)) return;
     seen = a.ftLastWriteTime;
     memcpy(tune, DEFAULTS, sizeof tune);
+    enabled = GetPrivateProfileIntA("Visuals", "ImproveShaders", 1, ini) != 0;
     char text[256];
     // For trying out values while the game runs: replaces the built-in ones.
     GetPrivateProfileStringA("Visuals", "Tune", "", text, sizeof text, ini);
@@ -271,8 +306,13 @@ static void use_common(use_fn real_use, unsigned program) {
     if (now - last >= 50) {
         last = now;
         read_settings();
-        BOOL down = GetAsyncKeyState(VK_F9) < 0;
-        if (down && !held) enabled = !enabled;
+        DWORD front = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &front);
+        BOOL down = front == GetCurrentProcessId() && GetAsyncKeyState(VK_F9) < 0;
+        if (down && !held) {
+            enabled = !enabled;
+            WritePrivateProfileStringA("Visuals", "ImproveShaders", enabled ? "1" : "0", ini);
+        }
         held = down;
     }
     if (ours[i].location == -2) {
@@ -328,7 +368,7 @@ void improve_visuals(HMODULE self, void (*log)(const char *fmt, ...)) {
     snprintf(dump_dir, sizeof dump_dir, "%sshader-dump", dir);
     DWORD a = GetFileAttributesA(dump_dir);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) dump_dir[0] = 0;
-    if (!GetPrivateProfileIntA("Visuals", "ImproveShaders", 1, ini)) return;
+    memcpy(tune, DEFAULTS, sizeof tune);
     read_settings();
     void *target = (void *)GetProcAddress(LoadLibraryA("opengl32.dll"), "wglGetProcAddress");
     MH_STATUS s = target ? MH_CreateHook(target, (void *)get_proc_hook, (void **)&real_get_proc) : MH_ERROR_FUNCTION_NOT_FOUND;

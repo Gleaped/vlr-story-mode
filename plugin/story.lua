@@ -1,5 +1,5 @@
 -- Runs inside the game about 20 times a second. The plugin puts
--- "local DELAY, SLOT, SOLVE = <n>, <n>, <n>" in front of this file.
+-- "local DELAY, SLOT, SOLVE, MAPS, SEEN = <five numbers>" in front of this file.
 -- Returns one line of state for the launcher.
 --
 -- strict.lua raises errors on undeclared globals, so look them up with rawget.
@@ -16,10 +16,15 @@ end
 
 -- Puts our function in place of one of the game's. Saves store the game's
 -- functions by name, through `perms`; ours must be stored under the same name.
+-- Without a name to store ours under, the game's own stays.
 local function replace(box, key, ours)
   local names = global("perms")
-  if names ~= nil then names[ours] = names[box[key]] end
+  if names ~= nil then
+    if names[box[key]] == nil then return false end
+    names[ours] = names[box[key]]
+  end
   box[key] = ours
+  return true
 end
 
 -- Uses the game's own load screen: picks the slot and answers "yes".
@@ -97,13 +102,34 @@ local function solve(script, back, answer)
   back.touch = true
 end
 
+-- Shows a map with the walk already done, for a moment instead of several seconds.
+-- `create` returns at once, so a save never contains it half finished.
+local function shorten_maps(mod)
+  local map = global("map")
+  if map == nil or map.create == nil then return end
+  local create = map.create
+  replace(map, "create", function(kind, places, zoom)
+    local bg = create(kind, places, zoom)
+    if mod.maps == 1 and zoom == nil then
+      bg.proc = function()
+        bg:onSet(0)
+        while SHUTTER.exist == true do thread.yield() end
+        bg:last_frame()
+        wait(25)
+        bg.tt:resume()
+      end
+    end
+    return bg
+  end)
+end
+
 local mod = global("VLRSM")
 if mod == nil then
   local start, novel, save = global("start"), global("novel"), global("save")
   if not (start and start.title and novel and novel.setSkipMode and save and save.load) then
     return "loading"
   end
-  mod = {delay = DELAY, slot = SLOT}
+  mod = {delay = DELAY, slot = SLOT, maps = MAPS, seen = false}
   rawset(_G, "VLRSM", mod)
 
   -- The game resets the text speed every time this runs.
@@ -120,7 +146,24 @@ if mod == nil then
     if kind == 0 and slot > 0 then load_slot(slot) end
     return title(kind)
   end)
+  shorten_maps(mod)
   return "installed"
+end
+mod.maps = MAPS
+
+-- The game's own fast-forward, started for the player. The game says where it is
+-- allowed; where it isn't, it stops again. Turning it off by hand counts until the next scene.
+local game = global("GAME")
+if game ~= nil and game.in_novel ~= nil then
+  local allowed = game.in_novel == true and game.skip_enable == true and game.skip_enable_override ~= false
+  local scene = game.novel_script
+  if SEEN == 1 and allowed and mod.seen ~= scene and SKIP_MODE == 1 then
+    mod.seen = scene
+    novel.setSkipMode(3)
+  elseif SEEN == 1 and not allowed and mod.seen and SKIP_MODE == 3 then
+    novel.setSkipMode(1)
+  end
+  if not allowed then mod.seen = false end
 end
 
 if mod.delay ~= DELAY then

@@ -25,7 +25,8 @@ const RoomName kRooms[] = {
     {"recreation", L"Rec Room"},    {"storehouse", L"Pantry"},      {"treat", L"Treatment Center"},
 };
 
-enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE, ITEM_LOAD, ITEM_PLAY, ITEM_CLOSE };
+enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE,
+              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -37,6 +38,10 @@ struct Overlay {
     bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
     int speed = 100, text_size = 100, steps_shown = 1, width = 0, height = 0;
     float scale = 1;
+    bool picture = true;                     // The better picture, and its two amounts in percent.
+    int shading = 100, sharpness = 100;
+    std::vector<wstring> backups;            // Newest first.
+    int restore = -1;                        // Which of them to put back at the next launch, or -1.
     std::string state, room, puzzle;
     std::vector<Step> steps;
     std::vector<Item> items;  // In the order the D-pad visits them.
@@ -181,7 +186,45 @@ void set_text_size(int percent) {
     g->dirty = true;
 }
 
+// The plugin notices when the file changes, so these work at once.
+void set_amount(int *amount, const wchar_t *key, int percent) {
+    *amount = std::min(150, std::max(0, percent));
+    ini_save(L"Visuals", key, *amount);
+    g->dirty = true;
+}
+
+void read_options() {
+    auto number = [](const wchar_t *section, const wchar_t *key, int other) {
+        return (int)GetPrivateProfileIntW(section, key, other, g->ini.c_str());
+    };
+    g->picture = number(L"Visuals", L"ImproveShaders", 1) != 0;  // F9 changes it too.
+    g->shading = number(L"Visuals", L"CharacterShading", 100);
+    g->sharpness = number(L"Visuals", L"TextureSharpness", 100);
+    g->backups.clear();
+    wchar_t folder[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
+    WIN32_FIND_DATAW fd;
+    HANDLE h = n && n < MAX_PATH ? FindFirstFileW((wstring(folder) + L"\\VLRLauncher\\save-backups\\2*").c_str(), &fd) : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
+        do if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) g->backups.push_back(fd.cFileName);
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    std::sort(g->backups.rbegin(), g->backups.rend());
+    wstring chosen = ini_text(L"Saves", L"RestoreAtLaunch", L"");
+    auto at = std::find(g->backups.begin(), g->backups.end(), chosen);
+    g->restore = at == g->backups.end() ? -1 : (int)(at - g->backups.begin());
+}
+
+// Only notes the choice: the launcher puts the saves back before the game starts again.
+void choose_restore(int index) {
+    g->restore = std::min((int)g->backups.size() - 1, std::max(-1, index));
+    WritePrivateProfileStringW(L"Saves", L"RestoreAtLaunch", g->restore < 0 ? L"" : g->backups[g->restore].c_str(), g->ini.c_str());
+    g->dirty = true;
+}
+
 void set_open(bool open) {
+    if (open) read_options();
     g->open = open;
     g->dirty = true;
     if (!open) {
@@ -216,6 +259,21 @@ void activate(ItemId id) {
         break;
     case ITEM_SPEED: break;
     case ITEM_SIZE: set_text_size(g->text_size >= 200 ? 80 : g->text_size + 10); break;
+    case ITEM_PICTURE:
+        g->picture = !g->picture;
+        ini_save(L"Visuals", L"ImproveShaders", g->picture);
+        break;
+    case ITEM_SHADING: set_amount(&g->shading, L"CharacterShading", g->shading >= 150 ? 0 : g->shading + 10); break;
+    case ITEM_SHARP: set_amount(&g->sharpness, L"TextureSharpness", g->sharpness >= 150 ? 0 : g->sharpness + 10); break;
+    case ITEM_MAPS:
+        g->shared->skip_maps = !g->shared->skip_maps;
+        ini_save(L"Story", L"SkipMapWalks", g->shared->skip_maps);
+        break;
+    case ITEM_SEEN:
+        g->shared->skip_seen = !g->shared->skip_seen;
+        ini_save(L"Story", L"FastForwardSeen", g->shared->skip_seen);
+        break;
+    case ITEM_RESTORE: choose_restore(g->restore + 1 < (int)g->backups.size() ? g->restore + 1 : -1); break;
     case ITEM_LOAD:
         g->autoload = !g->autoload;
         ini_save(L"Launcher", L"LoadLatestSave", g->autoload);
@@ -241,6 +299,9 @@ void move_selection(int direction) {
 void adjust(int direction) {
     if (g->selected == ITEM_SPEED) nudge_speed(direction);
     else if (g->selected == ITEM_SIZE) set_text_size(g->text_size + 10 * direction);
+    else if (g->selected == ITEM_SHADING) set_amount(&g->shading, L"CharacterShading", g->shading + 10 * direction);
+    else if (g->selected == ITEM_SHARP) set_amount(&g->sharpness, L"TextureSharpness", g->sharpness + 10 * direction);
+    else if (g->selected == ITEM_RESTORE) choose_restore(g->restore + direction);
     else {
         size_t i = selected_index(), other = i + direction;
         if (other < g->items.size() && g->items[i].box.Y == g->items[other].box.Y) move_selection(direction);
@@ -474,7 +535,7 @@ void draw(Graphics &gr) {
     }
 
     // Options sit at the bottom, or follow a guide too long to leave room for them.
-    p.y = std::max(p.y, g->height - 306 * s - g->scroll);
+    p.y = std::max(p.y, g->height - 628 * s - g->scroll);
     float half = (p.w - 10 * s) / 2, top = p.y - 6 * s;
     p.y += p.text(L"Text speed", 18, white, true) + 4 * s;
     p.y += p.text(g->speed ? std::to_wstring(g->speed) + L"% of the game's speed" : L"Instant", 16, dim) + 10 * s;
@@ -489,6 +550,25 @@ void draw(Graphics &gr) {
     p.y += 10 * s;
     p.button(ITEM_SIZE, L"Guide size: " + std::to_wstring(g->text_size) + L"%", 0, p.w);
     p.y += 46 * s;
+    p.button(ITEM_PICTURE, wstring(L"Better picture: ") + (g->picture ? L"On" : L"Off"), 0, p.w, g->picture);
+    p.y += 46 * s;
+    if (g->picture) {
+        p.button(ITEM_SHADING, L"Character shading: " + std::to_wstring(g->shading) + L"%", 0, p.w);
+        p.y += 46 * s;
+        p.button(ITEM_SHARP, L"Sharpness: " + std::to_wstring(g->sharpness) + L"%", 0, p.w);
+        p.y += 46 * s;
+    }
+    p.button(ITEM_MAPS, wstring(L"Skip map walks: ") + (g->shared->skip_maps ? L"On" : L"Off"), 0, p.w, g->shared->skip_maps);
+    p.y += 46 * s;
+    p.button(ITEM_SEEN, wstring(L"Fast-forward seen scenes: ") + (g->shared->skip_seen ? L"On" : L"Off"), 0, p.w, g->shared->skip_seen);
+    p.y += 46 * s;
+    if (!g->backups.empty()) {
+        // 2026-12-27_14-11-28 is shown as 2026-12-27 14:11.
+        wstring when = g->restore < 0 ? L"" : g->backups[g->restore];
+        if (when.size() >= 16) when = when.substr(0, 10) + L" " + when.substr(11, 2) + L":" + when.substr(14, 2);
+        p.button(ITEM_RESTORE, g->restore < 0 ? L"Restore a save backup: No" : L"At next launch, restore " + when, 0, p.w, g->restore >= 0);
+        p.y += 46 * s;
+    }
     p.button(ITEM_LOAD, wstring(L"Open latest save at launch: ") + (g->autoload ? L"On" : L"Off"), 0, p.w, g->autoload);
     p.y += 46 * s;
     if (g->controller) p.button(ITEM_PLAY, L"Keep open and play", 0, half);

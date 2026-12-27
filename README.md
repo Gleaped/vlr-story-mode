@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming and most puzzles have only been tested in a stand-in game.
+**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming, most puzzles, the lip fix, map skipping, automatic fast-forward and restoring saves have only been tested in a stand-in game.
 
 ## Setup
 
@@ -24,9 +24,11 @@ No game files are replaced. The launcher loads the plugin into the running game.
 - **Guide panel.** Hold **Ctrl+G** or **L3+R3** for 5 seconds. In an escape room it explains how to solve the room, one step at a time or all at once, with diagrams and the safe codes for your save. It covers all 16 rooms and leaves the story out of it.
 - **One-button solve.** With a puzzle open on screen, the panel offers **Solve this puzzle**. Puzzles with two answers let you pick the exit or the file. It solves only the open puzzle: you still find and use items yourself, and votes and story choices are never touched.
 - **Text speed.** A slider in the panel, from 10% to 1000% of the game's speed, or instant.
-- **Better picture.** Lights the characters per pixel from their real shape, with warm shadows on skin, and keeps textures and painted backgrounds crisp. Models, outfits and artwork are not changed. **F9** switches it on and off so you can compare. Needs OpenGL in the original launcher's video settings. Adjust it with `CharacterShading` and `TextureSharpness`.
+- **Better picture.** Lights the characters per pixel from their real shape, with warm shadows on skin, and keeps textures and painted backgrounds crisp. Models, outfits and artwork are not changed. **F9** or the panel switches it on and off so you can compare. Needs OpenGL in the original launcher's video settings. Shading and sharpness can be adjusted in the panel.
 - **HDR and ReShade.** Set `SpecialK=` to the path of Special K's `SKIF.exe` and the launcher starts it with the game, which gives HDR. Without Special K it can load ReShade itself (`ReShadeDll=`). **F11** switches ReShade's effects.
-- **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` when they have changed. Backups are never deleted.
+- **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` at launch and when you quit, if they have changed. Backups are never deleted. Pick one under **Restore a save backup** in the panel and it is put back at the next launch, after backing up the current saves.
+- **Less waiting.** Map walks are cut to a glimpse of where you are going (`SkipMapWalks`). **Fast-forward seen scenes** starts the game's own fast-forward by itself wherever the game allows it; it is off until you turn it on.
+- **Lip fix.** Mouths ease in and out of talking instead of snapping back (`FixLips`).
 
 ### Using the panel
 
@@ -56,7 +58,7 @@ Needs `gcc-mingw-w64-i686` and `make`. Run `make`; the result is in `build/`. Th
 
 ## Credits
 
-- [VLR.Fixes](https://github.com/Murugo/VLR.Fixes) by Murugo (MIT), for how to reach the game's Lua functions.
+- [VLR.Fixes](https://github.com/Murugo/VLR.Fixes) by Murugo (MIT, [license](third_party/VLR.Fixes-LICENSE.md)), for how to reach the game's Lua functions and for the lip fix.
 - [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu, included under its own license.
 
 This project contains no game files.

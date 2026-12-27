@@ -5,8 +5,29 @@ escape = {exist = false, log = {}}
 SKIP_MODE = 1
 local events = {}
 local function event(s) print("event: " .. s) end
+GAME = {in_novel = false, skip_enable = false, skip_enable_override = true}
 novel = {}
-function novel.setSkipMode() MES.TEXT.SPEED = 50; NOVEL.TEXT.SPEED = 50 end
+function novel.setSkipMode(v)
+  if v ~= nil and v ~= SKIP_MODE then SKIP_MODE = v; event("skip mode " .. v) end
+  MES.TEXT.SPEED = 50; NOVEL.TEXT.SPEED = 50 end
+SHUTTER = {exist = false}
+thread = {yield = coroutine.yield}
+function wait(frames) for _ = 1, frames do coroutine.yield() end end
+map = {}
+function map.create(kind, places, zoom)
+  local bg = {}
+  function bg:onSet() end
+  function bg:last_frame() event("map: walk done") end
+  function bg:proc() wait(200); self.tt:resume() end
+  return bg
+end
+local function walk(zoom)
+  local bg, over, frames = map.create(1, {"A", "B"}, zoom), false, 0
+  bg.tt = {resume = function() over = true end}
+  local co = coroutine.create(function() bg.proc(bg) end)
+  while not over do assert(coroutine.resume(co)); coroutine.yield(); frames = frames + 1 end
+  event("map took " .. (frames > 100 and "long" or "a moment"))
+end
 save = setmetatable({}, {__index = _G})
 function certify() event("asked the player"); return 1 end
 save.Page = function(base) return {onFrame = function() end} end
@@ -29,6 +50,7 @@ function save.load()
 end
 start = {}
 function start.title(kind) event("title " .. kind) end
+perms = {[novel.setSkipMode] = "novel.setSkipMode", [start.title] = "start.title", [map.create] = "map.create"}
 -- Same rule as the game's strict.lua.
 setmetatable(_G, {
   __newindex = function(t, n, v)
@@ -63,6 +85,12 @@ local script = coroutine.create(function()
   for _ = 1, 100 do coroutine.yield() end
   novel.setSkipMode(); event("speed after skip mode " .. MES.TEXT.SPEED)
   start.title(0); start.title(0)
+  walk(nil); walk(false)
+  GAME.in_novel, GAME.novel_script = true, "one"
+  wait(20); event("unseen scene, skip mode " .. SKIP_MODE)
+  GAME.skip_enable = true; wait(20); novel.setSkipMode(1); wait(20)
+  GAME.novel_script = "two"; wait(20); GAME.skip_enable = false; wait(20)
+  GAME.in_novel = false
   escape.exist, escape.room_name = true, "ab_room"
   table.insert(escape.log, 1, "[TOUCH] door")
   while true do

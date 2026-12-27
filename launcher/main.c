@@ -141,40 +141,123 @@ static void newest_write(const wchar_t *dir, FILETIME *newest) {
     FindClose(h);
 }
 
-// Copies the VLR saves to a folder named after the newest save's timestamp, so
-// launching again without saving does not create duplicates. Never deletes.
-static void back_up_saves(const wchar_t *settings_dir, const wchar_t *data_dir) {
-    wchar_t saves[PATH_CAP], sub[PATH_CAP], root[PATH_CAP], target[PATH_CAP], temp[PATH_CAP], name[64];
-    if (!join(saves, settings_dir, L"\\VLR") || !is_dir(saves)) {
-        log_line(L"No VLR saves to back up");
-        return;
+// The latest finished backup; their names sort by date.
+static BOOL newest_backup(const wchar_t *root, wchar_t *out) {
+    wchar_t pattern[PATH_CAP], best[64] = L"", name[PATH_CAP];
+    WIN32_FIND_DATAW fd;
+    if (!join(pattern, root, L"\\2*")) return FALSE;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcslen(fd.cFileName) < 64 && wcscmp(fd.cFileName, best) > 0)
+            wcscpy(best, fd.cFileName);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return best[0] && join(name, L"\\", best) && join(out, root, name);
+}
+
+static BOOL same_file(const wchar_t *a, const wchar_t *b) {
+    FILE *x = _wfopen(a, L"rb"), *y = _wfopen(b, L"rb");
+    BOOL same = x && y;
+    static char p[65536], q[65536];
+    while (same) {
+        size_t n = fread(p, 1, sizeof p, x), m = fread(q, 1, sizeof q, y);
+        same = n == m && !memcmp(p, q, n);
+        if (n < sizeof p) break;
     }
-    FILETIME newest = {0}, local;
-    SYSTEMTIME t;
-    if (join(sub, saves, L"\\english")) newest_write(sub, &newest);
-    if (join(sub, saves, L"\\japanese")) newest_write(sub, &newest);
+    if (x) fclose(x);
+    if (y) fclose(y);
+    return same;
+}
+
+// TRUE if every save in `saves` has an identical copy in `backup`. The game touches
+// its files at every start, so their dates say nothing.
+static BOOL same_saves(const wchar_t *saves, const wchar_t *backup) {
+    static const wchar_t *const languages[] = {L"\\english\\", L"\\japanese\\"};
+    for (int i = 0; i < 2; i++) {
+        wchar_t from[PATH_CAP], to[PATH_CAP], a[PATH_CAP], b[PATH_CAP];
+        if (!join(from, saves, languages[i]) || !join(to, backup, languages[i]) || !join(a, from, L"*.dat")) return FALSE;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(a, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        BOOL same = TRUE;
+        do {
+            same = join(a, from, fd.cFileName) && join(b, to, fd.cFileName) && same_file(a, b);
+        } while (same && FindNextFileW(h, &fd));
+        FindClose(h);
+        if (!same) return FALSE;
+    }
+    return TRUE;
+}
+
+// Copies the VLR saves to a folder named after the current time, unless the last
+// backup already holds the same ones. Never deletes. FALSE if saves exist and aren't safe.
+static BOOL back_up_saves(const wchar_t *settings_dir, const wchar_t *data_dir) {
+    wchar_t saves[PATH_CAP], sub[PATH_CAP], root[PATH_CAP], target[PATH_CAP], temp[PATH_CAP], last[PATH_CAP], name[64];
+    FILETIME newest = {0};
+    if (join(saves, settings_dir, L"\\VLR")) {
+        if (join(sub, saves, L"\\english")) newest_write(sub, &newest);
+        if (join(sub, saves, L"\\japanese")) newest_write(sub, &newest);
+    }
     if (!newest.dwHighDateTime) {
         log_line(L"No VLR saves to back up");
-        return;
+        return TRUE;
     }
-    FileTimeToLocalFileTime(&newest, &local);
-    FileTimeToSystemTime(&local, &t);
+    if (!join(root, data_dir, L"\\save-backups")) return FALSE;
+    CreateDirectoryW(root, NULL);
+    if (newest_backup(root, last) && same_saves(saves, last)) {
+        log_line(L"Saves unchanged since backup %ls", last);
+        return TRUE;
+    }
+    SYSTEMTIME t;
+    GetLocalTime(&t);
     _snwprintf(name, 64, L"\\%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay,
                t.wHour, t.wMinute, t.wSecond);
-    if (!join(root, data_dir, L"\\save-backups") || !join(target, root, name)) return;
-    if (is_dir(target)) {
-        log_line(L"Saves unchanged since backup %ls", target);
-        return;
-    }
-    CreateDirectoryW(root, NULL);
+    if (!join(target, root, name)) return FALSE;
     // Copy under a temporary name so an interrupted copy never looks complete.
-    _snwprintf(name, 64, L"\\incomplete-%lu", GetCurrentProcessId());
-    if (!join(temp, root, name)) return;
-    if (copy_tree(saves, temp) && MoveFileW(temp, target)) {
+    _snwprintf(name, 64, L"\\incomplete-%lu-%lu", GetCurrentProcessId(), GetTickCount());
+    if (!join(temp, root, name)) return FALSE;
+    if (copy_tree(saves, temp) && same_saves(saves, temp) && MoveFileW(temp, target)) {
         log_line(L"Backed up saves to %ls", target);
-    } else {
-        log_line(L"Save backup FAILED (error %lu)", GetLastError());
+        return TRUE;
     }
+    log_line(L"Save backup FAILED (error %lu)", GetLastError());
+    return FALSE;
+}
+
+// Puts back the backup chosen in the panel. The current saves are backed up first.
+// TRUE if it did.
+static BOOL restore_saves(const wchar_t *settings_dir, const wchar_t *data_dir, const wchar_t *own_ini) {
+    static const wchar_t *const languages[] = {L"\\english\\", L"\\japanese\\"};
+    wchar_t chosen[64], root[PATH_CAP], backup[PATH_CAP], saves[PATH_CAP];
+    GetPrivateProfileStringW(L"Saves", L"RestoreAtLaunch", L"", chosen, 64, own_ini);
+    if (!chosen[0]) return FALSE;
+    WritePrivateProfileStringW(L"Saves", L"RestoreAtLaunch", L"", own_ini);  // Once only, whatever happens.
+    if (chosen[0] != L'2' || wcspbrk(chosen, L"\\/:") || !join(root, data_dir, L"\\save-backups\\") || !join(backup, root, chosen) ||
+        !join(saves, settings_dir, L"\\VLR") || !is_dir(backup)) {
+        log_line(L"Backup %ls not found, saves left alone", chosen);
+        return FALSE;
+    }
+    if (!back_up_saves(settings_dir, data_dir)) {
+        log_line(L"Current saves could not be backed up, so nothing was restored");
+        return FALSE;
+    }
+    for (int i = 0; i < 2; i++) {
+        wchar_t from[PATH_CAP], to[PATH_CAP], a[PATH_CAP], b[PATH_CAP], c[PATH_CAP];
+        if (!join(from, backup, languages[i]) || !join(to, saves, languages[i]) || !join(a, from, L"*.dat")) continue;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(a, &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            // Written beside the save and swapped in, so a save is never half written.
+            BOOL ok = join(a, from, fd.cFileName) && join(b, to, fd.cFileName) && join(c, b, L".new") &&
+                      CopyFileW(a, c, FALSE) && same_file(a, c) && MoveFileExW(c, b, MOVEFILE_REPLACE_EXISTING);
+            if (!ok) log_line(L"Could not restore %ls (error %lu)", fd.cFileName, GetLastError());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    log_line(L"Restored saves from %ls", backup);
+    return TRUE;
 }
 
 // Number of the most recently written save slot, or 0 if there are none.
@@ -304,6 +387,9 @@ static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t 
         if (shared) {
             shared->text_delay = text_delay_for_speed(GetPrivateProfileIntW(L"Text", L"SpeedPercent", 100, own_ini));
             shared->autoload_slot = slot;
+            shared->skip_maps = GetPrivateProfileIntW(L"Story", L"SkipMapWalks", 1, own_ini) != 0;
+            shared->skip_seen = GetPrivateProfileIntW(L"Story", L"FastForwardSeen", 0, own_ini) != 0;
+            shared->fix_lips = GetPrivateProfileIntW(L"Story", L"FixLips", 1, own_ini) != 0;
             shared->magic = VLRSM_MAGIC;
             loaded = load_plugin(pi.hProcess, plugin);
         }
@@ -373,9 +459,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     if (!GetEnvironmentVariableW(L"SteamAppId", NULL, 0)) SetEnvironmentVariableW(L"SteamAppId", APP_ID);
     if (!GetEnvironmentVariableW(L"SteamGameId", NULL, 0)) SetEnvironmentVariableW(L"SteamGameId", APP_ID);
 
-    if (data_dir[0] && settings_dir[0] &&
-        GetPrivateProfileIntW(L"Launcher", L"BackUpSaves", 1, own_ini))
-        back_up_saves(settings_dir, data_dir);
+    BOOL back_up = data_dir[0] && settings_dir[0] && GetPrivateProfileIntW(L"Launcher", L"BackUpSaves", 1, own_ini);
+    BOOL restored = data_dir[0] && settings_dir[0] && restore_saves(settings_dir, data_dir, own_ini);
+    if (back_up && !restored) back_up_saves(settings_dir, data_dir);
 
     build_game_args(settings, own_ini, args, 512);
     join(exe, game_dir, L"\\ze2.exe");
@@ -393,5 +479,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
                     L"VLR Launcher", MB_ICONERROR);
         return 1;
     }
+    if (back_up) back_up_saves(settings_dir, data_dir);
     return (int)code;
 }
