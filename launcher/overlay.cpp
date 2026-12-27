@@ -24,6 +24,9 @@ const RoomName kRooms[] = {
     {"recreation", L"Rec Room"},    {"storehouse", L"Pantry"},      {"treat", L"Treatment Center"},
 };
 
+enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SPEED, ITEM_SIZE, ITEM_LOAD, ITEM_PLAY, ITEM_CLOSE };
+struct Item { ItemId id; RectF box; };
+
 struct Step { wstring text; std::string grid; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -31,17 +34,23 @@ const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
 struct Overlay {
     HANDLE game = NULL; DWORD pid = 0; VlrShared *shared = nullptr; wstring ini;
     HWND wnd = NULL, game_wnd = NULL;
-    bool open = false, dirty = true, full = false, autoload = false, dragging = false;
-    int speed = 100, steps_shown = 1, width = 0, height = 0;
+    // With `controller` set, the pad works the panel instead of the game.
+    bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
+    int speed = 100, text_size = 100, steps_shown = 1, width = 0, height = 0;
     float scale = 1;
     std::string state, room;
     std::vector<Step> steps;
-    RectF slider, next, all, load, close;
+    std::vector<Item> items;  // In the order the D-pad visits them.
+    ItemId selected = ITEM_NEXT;
+    RectF slider;
+    RECT area = {};           // Visible part of the game window, on screen.
+    float scroll = 0, scroll_max = 0;
+    bool free_scroll = false; // The player scrolled away from the selected item.
+    bool highlight = false;   // Show the selection to keyboard players too.
+    wstring pad_name;
 
     // Hotkeys.
     int keys[4] = {0}, key_count = 0; WORD pad = 0; int hold_ms = 5000;
-    DWORD held_since = 0; bool combo_was_down = false, wait_release = false;
-    WORD last_buttons = 0; DWORD last_stick = 0; bool nav_down = false;
     DWORD (WINAPI *get_pad)(DWORD, XINPUT_STATE *) = nullptr;
 };
 Overlay *g;
@@ -84,7 +93,8 @@ void read_hotkeys() {
         {L"LB", XINPUT_GAMEPAD_LEFT_SHOULDER}, {L"RB", XINPUT_GAMEPAD_RIGHT_SHOULDER},
         {L"BACK", XINPUT_GAMEPAD_BACK}, {L"START", XINPUT_GAMEPAD_START},
         {L"A", XINPUT_GAMEPAD_A}, {L"B", XINPUT_GAMEPAD_B}, {L"X", XINPUT_GAMEPAD_X}, {L"Y", XINPUT_GAMEPAD_Y}};
-    for (auto &b : split(ini_text(L"Guide", L"Controller", L"L3+R3"), L'+'))
+    g->pad_name = ini_text(L"Guide", L"Controller", L"L3+R3");
+    for (auto &b : split(g->pad_name, L'+'))
         for (auto &known : buttons) if (b == known.name) g->pad |= known.bit;
     g->hold_ms = std::max(0, (int)(_wtof(ini_text(L"Guide", L"HoldSeconds", L"5").c_str()) * 1000));
     for (const wchar_t *dll : {L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"}) {
@@ -119,6 +129,8 @@ void update_steps() {
     g->room = room;
     g->steps.clear();
     g->steps_shown = 1;
+    g->scroll = 0;
+    g->selected = ITEM_NEXT;
     if (!room.empty()) {
         g->steps.push_back({L"Enter this pattern on the room's safe to get out.", f[2]});
         g->steps.push_back({L"Optional: enter this second pattern on the same safe for the secret file. "
@@ -162,15 +174,70 @@ void show_next(int direction) {
     g->dirty = true;
 }
 
+void set_text_size(int percent) {
+    g->text_size = std::min(200, std::max(80, percent));
+    g->dirty = true;
+}
+
 void set_open(bool open) {
     g->open = open;
     g->dirty = true;
     if (!open) {
-        g->dragging = false;
+        g->dragging = g->controller = g->highlight = g->free_scroll = false;
         ShowWindow(g->wnd, SW_HIDE);
         ini_save(L"Text", L"SpeedPercent", g->speed);
+        ini_save(L"Guide", L"TextSize", g->text_size);
     }
     log_line(open ? L"Panel opened" : L"Panel closed");
+}
+
+// Sends the controller to the panel, or back to the game with the panel still showing.
+void set_controller(bool on) {
+    g->controller = on;
+    g->dirty = true;
+}
+
+void activate(ItemId id) {
+    g->selected = id;
+    g->dirty = true;
+    switch (id) {
+    case ITEM_NEXT: show_next(1); break;
+    case ITEM_PREV: show_next(-1); break;
+    case ITEM_ALL:
+        g->full = !g->full;
+        ini_save(L"Guide", L"ShowFullSolution", g->full);
+        break;
+    case ITEM_SPEED: break;
+    case ITEM_SIZE: set_text_size(g->text_size >= 200 ? 80 : g->text_size + 10); break;
+    case ITEM_LOAD:
+        g->autoload = !g->autoload;
+        ini_save(L"Launcher", L"LoadLatestSave", g->autoload);
+        break;
+    case ITEM_PLAY: set_controller(false); break;
+    case ITEM_CLOSE: set_open(false); break;
+    }
+}
+
+int selected_index() {
+    for (size_t i = 0; i < g->items.size(); i++) if (g->items[i].id == g->selected) return (int)i;
+    return 0;
+}
+
+void move_selection(int direction) {
+    if (g->items.empty()) return;
+    int last = (int)g->items.size() - 1;
+    g->selected = g->items[std::min(last, std::max(0, selected_index() + direction))].id;
+    g->dirty = true;
+}
+
+// Left and right change a value, or move between buttons side by side.
+void adjust(int direction) {
+    if (g->selected == ITEM_SPEED) nudge_speed(direction);
+    else if (g->selected == ITEM_SIZE) set_text_size(g->text_size + 10 * direction);
+    else {
+        size_t i = selected_index(), other = i + direction;
+        if (other < g->items.size() && g->items[i].box.Y == g->items[other].box.Y) move_selection(direction);
+    }
 }
 
 // ---- Drawing ----
@@ -189,7 +256,13 @@ struct Painter {
         gr.DrawString(t.c_str(), -1, &font, box, NULL, &brush);
         return used.Height;
     }
-    RectF button(const wstring &t, float left, float width, bool on = false) {
+    void item(ItemId id, RectF r) {
+        g->items.push_back({id, r});
+        if (!(g->controller || g->highlight) || g->selected != id) return;
+        Pen pen(Color(255, 255, 206, 92), 3 * s);
+        gr.DrawRectangle(&pen, r);
+    }
+    void button(ItemId id, const wstring &t, float left, float width, bool on = false) {
         RectF r(x + left, y, width, 38 * s);
         SolidBrush back(on ? Color(255, 38, 122, 128) : Color(255, 44, 52, 62));
         gr.FillRectangle(&back, r);
@@ -199,7 +272,7 @@ struct Painter {
         f.SetLineAlignment(StringAlignmentCenter);
         SolidBrush brush(Color(255, 240, 244, 248));
         gr.DrawString(t.c_str(), -1, &font, r, &f, &brush);
-        return r;
+        item(id, r);
     }
     void symbol(char kind, float cx, float cy, float r) {
         SolidBrush brush(Color(255, 255, 206, 92));
@@ -255,13 +328,13 @@ void draw(Graphics &gr) {
     gr.Clear(Color(236, 16, 20, 26));
     SolidBrush edge(accent);
     gr.FillRectangle(&edge, 0.f, 0.f, 3 * s, (float)g->height);
-    Painter p{gr, s, pad, g->width - 2 * pad, pad};
+    Painter p{gr, s, pad, g->width - 2 * pad, pad - g->scroll};
+    g->items.clear();
 
     wstring title = L"Guide";
     for (auto &r : kRooms) if (g->room == r.id) title = r.name;
     p.y += p.text(title, 30, white, true) + 12 * s;
 
-    g->next = g->all = RectF();
     LONG status = g->shared->status;
     if (status == ST_NO_PATTERN || status == ST_HOOK_FAILED) {
         p.y += p.text(L"The guide couldn't connect to the game. The game itself is fine. "
@@ -283,14 +356,16 @@ void draw(Graphics &gr) {
             p.y += grid + 18 * s;
         }
         float half = (p.w - 10 * s) / 2;
-        if (shown < (int)g->steps.size()) g->next = p.button(L"Next step", 0, half);
-        if (g->full || shown < (int)g->steps.size())
-            g->all = p.button(g->full ? L"One at a time" : L"Full solution", half + 10 * s, half);
+        bool more = shown < (int)g->steps.size();
+        if (more) p.button(ITEM_NEXT, L"Next step", 0, half);
+        else if (!g->full && shown > 1) p.button(ITEM_PREV, L"Hide last step", 0, half);
+        if (g->full || more) p.button(ITEM_ALL, g->full ? L"One at a time" : L"Full solution", half + 10 * s, half);
         p.y += 48 * s;
     }
 
-    // Options sit at the bottom.
-    p.y = std::max(p.y, g->height - 262 * s);
+    // Options sit at the bottom, or follow a guide too long to leave room for them.
+    p.y = std::max(p.y, g->height - 306 * s - g->scroll);
+    float half = (p.w - 10 * s) / 2, top = p.y - 6 * s;
     p.y += p.text(L"Text speed", 18, white, true) + 4 * s;
     p.y += p.text(g->speed ? std::to_wstring(g->speed) + L"% of the game's speed" : L"Instant", 16, dim) + 10 * s;
     g->slider = RectF(p.x, p.y, p.w, 26 * s);
@@ -299,22 +374,61 @@ void draw(Graphics &gr) {
     gr.FillRectangle(&track, p.x, mid - 3 * s, p.w, 6 * s);
     gr.FillRectangle(&edge, p.x, mid - 3 * s, at - p.x, 6 * s);
     gr.FillEllipse(&knob, at - 10 * s, mid - 10 * s, 20 * s, 20 * s);
-    p.y += 40 * s;
-    g->load = p.button(wstring(L"Open latest save at launch: ") + (g->autoload ? L"On" : L"Off"), 0, p.w, g->autoload);
+    p.y += 32 * s;
+    p.item(ITEM_SPEED, RectF(p.x - 10 * s, top, p.w + 20 * s, p.y - top));
+    p.y += 10 * s;
+    p.button(ITEM_SIZE, L"Guide size: " + std::to_wstring(g->text_size) + L"%", 0, p.w);
     p.y += 46 * s;
-    g->close = p.button(L"Close", 0, p.w);
+    p.button(ITEM_LOAD, wstring(L"Open latest save at launch: ") + (g->autoload ? L"On" : L"Off"), 0, p.w, g->autoload);
     p.y += 46 * s;
-    p.text(L"Ctrl + arrow keys, or R3 / L3 and the right stick", 13, dim);
+    if (g->controller) p.button(ITEM_PLAY, L"Keep open and play", 0, half);
+    p.button(ITEM_CLOSE, L"Close", g->controller ? half + 10 * s : 0, g->controller ? half : p.w);
+    p.y += 46 * s;
+    p.y += p.text(g->controller ? wstring(L"D-pad: choose   A: select   B: keep open and play")
+                                : L"Controller: tap " + g->pad_name + L". Keyboard: Ctrl + arrows and Enter.", 13, dim);
+    g->scroll_max = std::max(0.f, p.y + g->scroll + 10 * s - g->height);
+}
+
+// Picks another item if the selected button has gone. TRUE if it had to.
+bool fix_selection() {
+    for (auto &item : g->items) if (item.id == g->selected) return false;
+    // Not "Hide last step", so pressing A for each new step never undoes one.
+    g->selected = g->items[g->items[0].id == ITEM_PREV ? 1 : 0].id;
+    return true;
+}
+
+// Scrolls so that the selected item can be seen. TRUE if that moved anything.
+bool reveal_selection() {
+    float before = g->scroll;
+    if ((g->controller || g->highlight) && !g->free_scroll && !g->items.empty()) {
+        RectF box = g->items[selected_index()].box;
+        float margin = 12 * g->scale;
+        if (box.Y < margin) g->scroll += box.Y - margin;
+        else if (box.GetBottom() > g->height - margin) g->scroll += box.GetBottom() - g->height + margin;
+    }
+    g->scroll = std::min(g->scroll_max, std::max(0.f, g->scroll));
+    return g->scroll != before;
+}
+
+// The part of the game's picture that is on its display.
+bool find_area(RECT *out) {
+    RECT rc;
+    POINT origin = {0, 0};
+    MONITORINFO display = {};
+    display.cbSize = sizeof display;
+    if (!GetClientRect(g->game_wnd, &rc) || !ClientToScreen(g->game_wnd, &origin)) return false;
+    OffsetRect(&rc, origin.x, origin.y);
+    if (!GetMonitorInfoW(MonitorFromWindow(g->game_wnd, MONITOR_DEFAULTTONEAREST), &display)) return false;
+    return IntersectRect(out, &rc, &display.rcMonitor);
 }
 
 void render() {
-    RECT rc;
-    POINT origin = {0, 0};
-    if (!GetClientRect(g->game_wnd, &rc) || !ClientToScreen(g->game_wnd, &origin)) return;
-    int h = rc.bottom, w = std::min((int)rc.right, std::max(320, (int)(rc.right * 0.26f)));
+    int full = g->area.right - g->area.left, h = g->area.bottom - g->area.top;
     if (h < 100) return;
+    float size = g->text_size / 100.f, w100 = std::max(320.f, full * 0.26f);
+    int w = std::min(full, (int)(w100 * size));
     g->width = w; g->height = h;
-    g->scale = std::min(h / 1080.f, w / 460.f);
+    g->scale = std::min(std::min(h / 1080.f, w100 / 460.f) * size, w / 460.f);
 
     HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
     BITMAPINFO bi = {};
@@ -329,9 +443,11 @@ void render() {
             Bitmap canvas(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)bits);
             Graphics gr(&canvas);
             draw(gr);
+            bool again = fix_selection();
+            if (reveal_selection() || again) draw(gr);
             gr.Flush(FlushIntentionSync);
         }
-        POINT pos = {origin.x + (int)rc.right - w, origin.y}, zero = {0, 0};
+        POINT pos = {g->area.right - w, g->area.top}, zero = {0, 0};
         SIZE size = {w, h};
         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(g->wnd, screen, &pos, &size, mem, &zero, 0, &blend, ULW_ALPHA);
@@ -350,19 +466,18 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         return MA_NOACTIVATE;  // Keep the game focused.
     case WM_LBUTTONDOWN:
         if (g->slider.Contains((REAL)x, (REAL)y)) { g->dragging = true; SetCapture(w); slide_to(x); }
-        else if (g->next.Contains((REAL)x, (REAL)y)) show_next(1);
-        else if (g->all.Contains((REAL)x, (REAL)y)) {
-            g->full = !g->full;
-            ini_save(L"Guide", L"ShowFullSolution", g->full);
-            g->dirty = true;
-        } else if (g->load.Contains((REAL)x, (REAL)y)) {
-            g->autoload = !g->autoload;
-            ini_save(L"Launcher", L"LoadLatestSave", g->autoload);
-            g->dirty = true;
-        } else if (g->close.Contains((REAL)x, (REAL)y)) set_open(false);
+        else for (auto &item : g->items) {
+            if (item.id == ITEM_SPEED || !item.box.Contains((REAL)x, (REAL)y)) continue;
+            activate(item.id);
+            break;  // The list may have changed.
+        }
         return 0;
     case WM_MOUSEMOVE:
         if (g->dragging) slide_to(x);
+        return 0;
+    case WM_MOUSEWHEEL:
+        g->scroll -= GET_WHEEL_DELTA_WPARAM(wp) * g->scale;
+        g->dirty = true;
         return 0;
     case WM_LBUTTONUP:
         if (g->dragging) { g->dragging = false; ReleaseCapture(); }
@@ -375,63 +490,108 @@ LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
 
 bool down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
-void poll_input() {
-    HWND front = GetForegroundWindow();
-    DWORD pid = 0, now = GetTickCount();
-    GetWindowThreadProcessId(front, &pid);
-    if (pid != g->pid) { g->held_since = 0; g->combo_was_down = false; return; }
+struct Pad { DWORD buttons; int left_y, right_y; };
 
-    WORD buttons = 0;
-    SHORT stick = 0;
-    XINPUT_STATE xs;
-    for (DWORD i = 0; g->get_pad && i < 4; i++) {
-        if (g->get_pad(i, &xs) != ERROR_SUCCESS) continue;
-        buttons |= xs.Gamepad.wButtons;
-        if (std::abs(xs.Gamepad.sThumbRY) > std::abs(stick)) stick = xs.Gamepad.sThumbRY;
+int stronger(int a, int b) { return std::abs(a) > std::abs(b) ? a : b; }
+
+// Everything pressed on any controller, seen by us or by the game.
+Pad read_pads(DWORD now) {
+    static DWORD retry[XUSER_MAX_COUNT];
+    Pad all = {0, 0, 0};
+    for (DWORD i = 0; g->get_pad && i < XUSER_MAX_COUNT; i++) {
+        XINPUT_STATE xs;
+        if (retry[i] && (LONG)(now - retry[i]) < 0) continue;
+        retry[i] = 0;
+        if (g->get_pad(i, &xs) != ERROR_SUCCESS) { retry[i] = (now + 2000) | 1; continue; }  // Asking is slow.
+        all.buttons |= xs.Gamepad.wButtons;
+        all.left_y = stronger(xs.Gamepad.sThumbLY, all.left_y);
+        all.right_y = stronger(xs.Gamepad.sThumbRY, all.right_y);
     }
+    for (int i = 0; i < PAD_SOURCES; i++) {
+        volatile PadReport &p = g->shared->pads[i];
+        if (!p.tick || (LONG)(now - p.tick) > 500) continue;
+        all.buttons |= p.buttons;
+        all.left_y = stronger(p.left_y, all.left_y);
+        all.right_y = stronger(p.right_y, all.right_y);
+    }
+    return all;
+}
+
+enum { GO_UP = 1, GO_DOWN = 2, GO_LEFT = 4, GO_RIGHT = 8, GO_SELECT = 16, GO_BACK = 32 };
+
+// The combination: held it opens the panel, tapped it closes or returns to it.
+void poll_combo(bool keys, bool pad, DWORD now) {
+    static bool was_down = false, used = false;
+    static DWORD since = 0;
+    bool combo = keys || pad;
+    if (combo && !was_down) {
+        since = now;
+        used = g->open;
+        if (g->open && pad && !g->controller) set_controller(true);
+        else if (g->open) set_open(false);
+    }
+    if (combo && !used && now - since >= (DWORD)g->hold_ms) {
+        used = true;
+        set_open(true);
+        set_controller(pad);
+    }
+    was_down = combo;
+}
+
+void poll_input() {
+    DWORD pid = 0, now = GetTickCount();
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (pid != g->pid) { poll_combo(false, false, now); return; }
+
+    Pad pad = read_pads(now);
     bool keys = g->key_count > 0;
     for (int i = 0; i < g->key_count; i++) keys = keys && down(g->keys[i]);
-    bool pad = g->pad && (buttons & g->pad) == g->pad;
-    bool combo = keys || pad;
+    bool pad_combo = g->pad && (pad.buttons & g->pad) == g->pad;
+    poll_combo(keys, pad_combo, now);
 
-    if (combo && !g->combo_was_down) {
-        g->held_since = now ? now : 1;
-        g->wait_release = false;
-        if (g->open) { set_open(false); g->wait_release = true; }  // A tap closes it.
-    }
-    if (combo && !g->wait_release && !g->open && now - g->held_since >= (DWORD)g->hold_ms) {
-        set_open(true);
-        g->wait_release = true;
-    }
-    if (!combo && g->combo_was_down) g->wait_release = false;
-    // Buttons let go after the combination must not count as single presses.
-    static bool pad_settling = false;
-    if (pad) pad_settling = true;
-    if (!(buttons & g->pad)) pad_settling = false;
-    g->combo_was_down = combo;
+    // Buttons of the combination must be let go before they count by themselves.
+    static bool settling = false;
+    settling = pad_combo || (settling && (pad.buttons & g->pad));
 
-    if (g->open && !combo) {
-        WORD released = g->last_buttons & ~buttons;
-        static bool settled_before = false;
-        if (!pad_settling && !settled_before) {
-            if (released & XINPUT_GAMEPAD_RIGHT_THUMB) show_next(1);
-            if (released & XINPUT_GAMEPAD_LEFT_THUMB) show_next(-1);
+    int go = 0;
+    if (g->open && g->controller && !settling) {
+        if (pad.buttons & XINPUT_GAMEPAD_DPAD_UP || pad.left_y > 20000) go |= GO_UP;
+        if (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN || pad.left_y < -20000) go |= GO_DOWN;
+        if (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) go |= GO_LEFT;
+        if (pad.buttons & XINPUT_GAMEPAD_DPAD_RIGHT) go |= GO_RIGHT;
+        if (pad.buttons & XINPUT_GAMEPAD_A) go |= GO_SELECT;
+        if (pad.buttons & XINPUT_GAMEPAD_B) go |= GO_BACK;
+        if (std::abs(pad.right_y) > 9000 && g->scroll_max > 0) {
+            g->scroll -= pad.right_y / 32767.f * 24 * g->scale;
+            g->dirty = g->free_scroll = true;
         }
-        settled_before = pad_settling;
-        if (std::abs(stick) > 16000 && now - g->last_stick > 90) {
-            g->last_stick = now;
-            nudge_speed(stick > 0 ? 1 : -1);
-        }
-        bool ctrl = down(VK_CONTROL);
-        if (ctrl && (down(VK_UP) || down(VK_DOWN)) && now - g->last_stick > 90) {
-            g->last_stick = now;
-            nudge_speed(down(VK_UP) ? 1 : -1);
-        }
-        bool nav = ctrl && (down(VK_LEFT) || down(VK_RIGHT));
-        if (nav && !g->nav_down) show_next(down(VK_RIGHT) ? 1 : -1);
-        g->nav_down = nav;
     }
-    g->last_buttons = buttons;
+    if (g->open && !keys && down(VK_CONTROL)) {
+        if (down(VK_UP)) go |= GO_UP;
+        if (down(VK_DOWN)) go |= GO_DOWN;
+        if (down(VK_LEFT)) go |= GO_LEFT;
+        if (down(VK_RIGHT)) go |= GO_RIGHT;
+        if (down(VK_RETURN)) go |= GO_SELECT;
+        if (go) g->highlight = true;
+    }
+
+    static int last = 0;
+    static DWORD next_repeat = 0;
+    int fresh = go & ~last;
+    if (fresh) next_repeat = now + 400;
+    else if (go && (LONG)(now - next_repeat) >= 0) {  // Directions repeat while held.
+        fresh = go & (GO_UP | GO_DOWN | GO_LEFT | GO_RIGHT);
+        next_repeat = now + 90;
+    }
+    last = go;
+    if (!fresh) return;
+    g->free_scroll = false;
+    if (fresh & GO_UP) move_selection(-1);
+    if (fresh & GO_DOWN) move_selection(1);
+    if (fresh & GO_LEFT) adjust(-1);
+    if (fresh & GO_RIGHT) adjust(1);
+    if (fresh & GO_SELECT) activate(g->selected);
+    if (fresh & GO_BACK) set_controller(false);
 }
 
 void read_state() {
@@ -460,13 +620,9 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
     g = &o;
     o.speed = GetPrivateProfileIntW(L"Text", L"SpeedPercent", 100, ini);
     o.full = GetPrivateProfileIntW(L"Guide", L"ShowFullSolution", 0, ini) != 0;
+    o.text_size = std::min(200, std::max(80, (int)GetPrivateProfileIntW(L"Guide", L"TextSize", 100, ini)));
     o.autoload = GetPrivateProfileIntW(L"Launcher", L"LoadLatestSave", 1, ini) != 0;
     read_hotkeys();
-
-    typedef BOOL(WINAPI * dpi_fn)(HANDLE);
-    dpi_fn dpi;
-    *(FARPROC *)&dpi = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
-    if (!dpi || !dpi((HANDLE)-4)) SetProcessDPIAware();
 
     ULONG_PTR token;
     GdiplusStartupInput start;
@@ -488,7 +644,8 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
         if (!o.game_wnd || !IsWindow(o.game_wnd)) { o.game_wnd = NULL; EnumWindows(find_window, 0); continue; }
         read_state();
         poll_input();
-        if (!o.open) continue;
+        DWORD now = GetTickCount();
+        if (!o.open) { shared->panel_in_use = 0; continue; }
         DWORD pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         bool hide = pid != o.pid && pid != GetCurrentProcessId();
@@ -496,6 +653,9 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
             hidden = hide;
             if (hide) ShowWindow(o.wnd, SW_HIDE); else o.dirty = true;
         }
+        shared->panel_in_use = o.controller && !hidden ? (now ? now : 1) : 0;
+        RECT area;
+        if (find_area(&area) && !EqualRect(&area, &o.area)) { o.area = area; o.dirty = true; }
         if (o.dirty && !hidden) { o.dirty = false; render(); }
     }
     ini_save(L"Text", L"SpeedPercent", o.speed);

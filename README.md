@@ -21,11 +21,27 @@ No game files are replaced. The launcher loads the plugin into the running game.
 
 - **Straight into the game.** Skips the 999/VLR selection window and uses the video settings saved by the original launcher.
 - **Latest save.** Opens the save you wrote last (English version only). Turn it off in the panel or with `LoadLatestSave=0`.
-- **Guide panel.** Hold **Ctrl+G** or **L3+R3** for 5 seconds. In an escape room it shows the safe codes for your save, one step at a time or all at once. Tap the same keys to close it.
+- **Guide panel.** Hold **Ctrl+G** or **L3+R3** for 5 seconds. In an escape room it shows the safe codes for your save, one step at a time or all at once.
 - **Text speed.** A slider in the panel, from 10% to 1000% of the game's speed, or instant.
 - **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` when they have changed. Backups are never deleted.
 
-With the panel open, Ctrl+Left/Right or L3/R3 changes the step, and Ctrl+Up/Down or the right stick changes the text speed. The mouse works too. Keys, hold time and everything else can be changed in `VLRLauncher.ini`.
+### Using the panel
+
+| | Controller | Keyboard |
+|---|---|---|
+| Choose an item | D-pad or left stick | Ctrl + Up/Down |
+| Change a value | D-pad left/right | Ctrl + Left/Right |
+| Select | A (Cross) | Ctrl + Enter |
+| Scroll | Right stick | Mouse wheel |
+| Play with the guide still showing | B (Circle) | Just play |
+| Return to the panel | Tap L3+R3 | |
+| Close | Tap L3+R3 in the panel | Tap Ctrl+G |
+
+While a controller is working the panel, its buttons don't reach the game. The mouse works too. Keys, hold time and everything else can be changed in `VLRLauncher.ini`.
+
+### Streaming to another device
+
+The panel is an ordinary window over a borderless game, so hosts that capture the whole display (Sunshine, Apollo, Vibepollo) should include it. The game window is sized to the display at launch, so start the game from the stream if the host changes the resolution. Virtual Xbox and DualShock 4 controllers are both supported, and **Guide size** makes the text larger on small screens. This hasn't been confirmed on a real stream yet.
 
 Logs are in `%LOCALAPPDATA%\VLRLauncher`. If something goes wrong in the game, `UsePlugin=0` turns off everything except the launcher and backups.
 

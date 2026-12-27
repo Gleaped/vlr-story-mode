@@ -2,6 +2,11 @@
 // and just enough of the game's script tables to exercise story.lua.
 #include <stdio.h>
 #include <windows.h>
+#define DIRECTINPUT_VERSION 0x0800
+#define COBJMACROS
+#include <initguid.h>
+#include <dinput.h>
+#include <xinput.h>
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
@@ -24,6 +29,25 @@ __asm__(
     ".fill fake_load + 0x17 - ., 1, 0x90\n"
     "call _luaL_loadbuffer\n");
 
+// Prints each change in the controls the game sees, from the stand-in controller DLLs.
+static void show_controls(void) {
+    static IDirectInputDevice8A *device;
+    static WORD last_x, last_d;
+    if (!device) {
+        IDirectInput8A *di;
+        if (FAILED(DirectInput8Create(GetModuleHandle(NULL), 0x0800, &IID_IDirectInput8A, (void **)&di, NULL))) return;
+        IDirectInput8_CreateDevice(di, &GUID_Joystick, &device, NULL);
+    }
+    XINPUT_STATE x = {0};
+    XInputGetState(0, &x);
+    if (x.Gamepad.wButtons != last_x) printf("game sees xinput %04x\n", last_x = x.Gamepad.wButtons);
+    DIJOYSTATE d = {0};
+    IDirectInputDevice8_GetDeviceState(device, sizeof d, &d);
+    WORD bits = 0;
+    for (int i = 0; i < 16; i++) if (d.rgbButtons[i]) bits |= 1 << i;
+    if (bits != last_d) printf("game sees directinput %04x\n", last_d = bits);
+}
+
 int main(void) {
     freopen("out.txt", "w", stdout);
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -34,10 +58,11 @@ int main(void) {
     WNDCLASSA wc = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "CIrrDeviceWin32",
                     .hbrBackground = (HBRUSH)(COLOR_APPWORKSPACE + 1)};
     RegisterClassA(&wc);
-    HWND w = CreateWindowExA(0, wc.lpszClassName, "fake", WS_POPUP | WS_VISIBLE, 0, 0, 1280, 720, 0, 0, 0, 0);
+    HWND w = CreateWindowExA(0, wc.lpszClassName, "fake", WS_POPUP | WS_VISIBLE, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), 0, 0, 0, 0);
     SetForegroundWindow(w);
     int top = lua_gettop(g_state);
-    for (int i = 0; i < 700; i++) {
+    for (int i = 0; i < 1100; i++) {
+        show_controls();
         lua_getglobal(g_state, "frame");
         lua_pushinteger(g_state, i);
         if (g_pcall(g_state, 1, 0, 0)) { printf("frame error: %s\n", lua_tostring(g_state, -1)); return 1; }

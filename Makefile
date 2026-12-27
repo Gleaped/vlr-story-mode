@@ -18,16 +18,18 @@ build/VLRLauncher.exe: launcher/main.c launcher/overlay.cpp launcher/common.h pl
 build/story_lua.h: plugin/story.lua | build
 	{ echo 'static const char STORY_LUA[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' $<; echo ';'; } > $@
 
-build/VLRStoryMode.dll: plugin/plugin.c plugin/shared.h build/story_lua.h
-	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c $(MINHOOK)
+build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/shared.h build/story_lua.h
+	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c $(MINHOOK) -lwinmm
 
 build/extract_scripts.exe: tools/extract_scripts.c | build
 	$(CC) $(CFLAGS) -static -o $@ $<
 
 # Stand-in game for testing under Wine. LUA_SRC is a Lua 5.1 source folder.
-build/fake/ze2.exe: tests/fake_game.c tests/game.lua | build
+build/fake/ze2.exe: $(wildcard tests/*) | build
 	mkdir -p build/fake
-	$(CC) -O1 -w -I$(LUA_SRC) -o $@ $< $(filter-out %/lua.c %/luac.c %/print.c,$(wildcard $(LUA_SRC)/*.c)) -static
+	$(CC) $(CFLAGS) -shared -static -o build/fake/XINPUT1_3.dll tests/fake_xinput.c tests/xinput1_3.def
+	$(CC) $(CFLAGS) -shared -static -o build/fake/DINPUT8.dll tests/fake_dinput.c tests/dinput8.def
+	$(CC) -O1 -w -I$(LUA_SRC) -o $@ tests/fake_game.c $(filter-out %/lua.c %/luac.c %/print.c,$(wildcard $(LUA_SRC)/*.c)) -static -lxinput1_3 -ldinput8
 	cp tests/game.lua build/fake/
 
 clean:

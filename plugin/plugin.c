@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../third_party/minhook/include/MinHook.h"
+#include "pads.h"
 #include "shared.h"
 #include "story_lua.h"
 
@@ -128,6 +129,13 @@ static DWORD WINAPI start(void *arg) {
     shared = MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *shared);
     if (!shared || shared->magic != VLRSM_MAGIC) return 1;
 
+    if (MH_Initialize() != MH_OK) {
+        log_line("hook failed");
+        shared->status = ST_HOOK_FAILED;
+        return 1;
+    }
+    watch_pads(shared, log_line);
+
     uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
@@ -141,8 +149,7 @@ static DWORD WINAPI start(void *arg) {
         shared->status = ST_NO_PATTERN;
         return 1;
     }
-    if (MH_Initialize() != MH_OK ||
-        MH_CreateHook((void *)game_pcall, (void *)pcall_hook, (void **)&real_pcall) != MH_OK ||
+    if (MH_CreateHook((void *)game_pcall, (void *)pcall_hook, (void **)&real_pcall) != MH_OK ||
         MH_EnableHook((void *)game_pcall) != MH_OK) {
         log_line("hook failed");
         shared->status = ST_HOOK_FAILED;

@@ -88,13 +88,19 @@ static void build_game_args(const wchar_t *settings, const wchar_t *own_ini,
     if (GetPrivateProfileIntW(L"Launcher", L"ForceBorderless", 1, own_ini)) window = 0;
     // The file stores 0 borderless, 1 windowed, 2 fullscreen; the game expects
     // 2 borderless, 1 windowed, 0 fullscreen.
+    int width = GetPrivateProfileIntW(s, L"width", 960, settings);
+    int height = GetPrivateProfileIntW(s, L"height", 544, settings);
+    // Streaming hosts change the display to suit the device being streamed to.
+    if (window == 0 && GetPrivateProfileIntW(L"Launcher", L"MatchDisplay", 1, own_ini)) {
+        width = GetSystemMetrics(SM_CXSCREEN);
+        height = GetSystemMetrics(SM_CYSCREEN);
+    }
     int window_arg = window == 2 ? 0 : window == 1 ? 1 : 2;
     _snwprintf(out, cap,
                L"render=%d window=%d msaa=%d width=%d height=%d vsync=%d filtering=%d hint=%d",
                render, window_arg,
                GetPrivateProfileIntW(s, L"msaa", 0, settings),
-               GetPrivateProfileIntW(s, L"width", 960, settings),
-               GetPrivateProfileIntW(s, L"height", 544, settings),
+               width, height,
                ini_bool(L"vsync", settings), ini_bool(L"filtering", settings),
                GetPrivateProfileIntW(s, L"hint", 0, settings));
     out[cap - 1] = 0;
@@ -252,11 +258,19 @@ static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t 
     return TRUE;
 }
 
+// Without this Windows reports scaled sizes and positions.
+static void use_real_pixels(void) {
+    BOOL (WINAPI *set)(HANDLE);
+    *(FARPROC *)&set = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+    if (!set || !set((HANDLE)-4)) SetProcessDPIAware();  // -4: per monitor, version 2.
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     (void)inst; (void)prev; (void)cmdline; (void)show;
     // Read the key first: the player may let go while we are working.
     BOOL want_selector = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
 
+    use_real_pixels();
     int argc;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     wchar_t own_dir[PATH_CAP], own_ini[PATH_CAP], game_dir[PATH_CAP], exe[PATH_CAP];
