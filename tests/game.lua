@@ -37,6 +37,28 @@ setmetatable(_G, {
     rawset(t, n, v)
   end,
   __index = function(_, n) error("variable '" .. n .. "' is not declared", 2) end})
+-- Follows minigame_sub in the game's base.lua: the buttons are local, a puzzle is
+-- a module, and the back button asks its is_success for the result.
+local minigame_button
+function minigame_button_disable()
+  if minigame_button ~= nil then minigame_button.focus = false end
+end
+function minigame(name)
+  rawset(_G, name, setmetatable({}, {__index = _G}))
+  minigame_button = {back = {enable = false}}
+  event("puzzle " .. name)
+  for _ = 1, 20 do coroutine.yield() end  -- Introduction: the buttons don't work yet.
+  minigame_button.back.enable = true
+  while not minigame_button.back.touch do coroutine.yield() end
+  local result = -1
+  local done = rawget(rawget(_G, name), "is_success")
+  if done ~= nil then result = done() end
+  minigame_button = nil
+  rawset(_G, name, nil)
+  event("puzzle " .. name .. " returned " .. tostring(result))
+  return result
+end
+storehouse = {calendershelf = {shelfred = 1, shelfblue = 0, shelfgreen = 0, shelfyellow = 1, shelfpurple = 1}}
 local script = coroutine.create(function()
   for _ = 1, 100 do coroutine.yield() end
   novel.setSkipMode(); event("speed after skip mode " .. MES.TEXT.SPEED)
@@ -46,6 +68,16 @@ local script = coroutine.create(function()
   while true do
     local f = io.open("room.txt")  -- A test can move us to another room.
     if f then escape.room_name = f:read("*l") or escape.room_name; f:close() end
+    f = io.open("puzzle.txt")  -- Or open a puzzle.
+    if f then
+      local name = f:read("*l"); f:close(); os.remove("puzzle.txt")
+      if name then
+        local result = minigame(name)
+        local shelf = storehouse.calendershelf
+        if name == "mgstshelfbutton" and result == 2 then shelf.shelfblue = 1 end
+        if name == "mgstshelfbutton" and result == 3 then shelf.shelfgreen = 1 end
+      end
+    end
     coroutine.yield()
   end
 end)

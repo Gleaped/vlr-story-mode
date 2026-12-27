@@ -1,5 +1,5 @@
 -- Runs inside the game about 20 times a second. The plugin puts
--- "local DELAY, SLOT = <n>, <n>" in front of this file.
+-- "local DELAY, SLOT, SOLVE = <n>, <n>, <n>" in front of this file.
 -- Returns one line of state for the launcher.
 --
 -- strict.lua raises errors on undeclared globals, so look them up with rawget.
@@ -41,6 +41,54 @@ local function load_slot(slot)
   save.load()
 end
 
+-- Room puzzles by script name, with how many answers each has. With two, 1 leads
+-- to the exit and 2 to the file. "boxes" gives 1 to 5 for a box each and 6 for
+-- the file. Votes, story choices and optional toys are left out on purpose.
+local PUZZLES = {
+  mgabsafetybox = 2, mbbitouch = 2, mgchpclogin = 2, mgdadice1 = 2, mgdecheck = 2, mgdiscan = 2,
+  mgdishelf = 2, mgfiabgame = 2, mggaeye = 2, mgmoscreen = 2, mgredarts1 = 2, mgtrmoniter = 2,
+  mgabslide = 1, mgcaposter = 1, mgchcard = 1, mgchdoor2 = 1, mgchpazzle = 1, mgco3d = 1,
+  mgcolocker1 = 1, mgcolocker2 = 1, mgcopipeline = 1, mgdacylinder = 1, mgdedoor1 = 1, mgdelift = 1,
+  mgdipicture = 1, mgfidice2 = 1, mgfilightsout = 1, mggapc = 1, mggavoltage = 1, mgladna = 1,
+  mglamedium = 1, mglapipeline = 1, mgloclock = 1, mgmolightsout1 = 1, mgmolightsout2 = 1,
+  mgmopclogin = 1, mgmosandglass = 1, mgrebilliards = 1, mgredarts2 = 1, mgstmajornutrient = 1,
+  mgstslideice = 1, mgtraquarium = 1, mgtrhitandblow = 1, mgcalocker = 1,
+  mgstshelfbutton = "boxes",
+}
+
+-- The puzzle on screen that can be solved now: its script, the game's own back
+-- button, and the kind from PUZZLES.
+local function open_puzzle()
+  -- The layer holding the puzzle's buttons is local to base.lua; this function uses it.
+  local user = global("minigame_button_disable")
+  if user == nil then return end
+  local _, buttons = debug.getupvalue(user, 1)
+  if buttons == nil or buttons.focus == false or buttons.back == nil or buttons.back.enable ~= true then return end
+  for name, kind in pairs(PUZZLES) do
+    local script = global(name)
+    if script ~= nil then
+      -- The lockers share a script, but only this one has two answers.
+      if name == "mgcalocker" and global("escape").log[1] == "[TOUCH] caLOCKER00" then kind = 2 end
+      return script, buttons.back, kind
+    end
+  end
+end
+
+-- The next closed box in the Pantry, or nil.
+local function next_box(room)
+  local shelf = global(room).calendershelf
+  for i, color in ipairs({"red", "blue", "green", "yellow", "purple"}) do
+    if shelf["shelf" .. color] == 0 then return i end
+  end
+end
+
+-- Leaves the puzzle through its back button. On the way out the game asks the
+-- puzzle's is_success, if it has one, for the result.
+local function solve(script, back, answer)
+  rawset(script, "is_success", function() return answer end)
+  back.touch = true
+end
+
 local mod = global("VLRSM")
 if mod == nil then
   local start, novel, save = global("start"), global("novel"), global("save")
@@ -75,5 +123,18 @@ end
 local escape = global("escape")
 if escape == nil or escape.exist ~= true or escape.room_name == nil then return "story" end
 local room, codes = escape.room_name, global("PASSWORD")[escape.room_name]
+
+local ok, script, back, kind = pcall(open_puzzle)
+if not ok then script, kind = nil, "failed: " .. tostring(script) end  -- The guide works without it.
+local box = kind == "boxes" and next_box(room)
+if kind == "boxes" and not box then kind = "file" end
+if script ~= nil and SOLVE > 0 then
+  if kind == "boxes" or kind == "file" then
+    if SOLVE == 2 then solve(script, back, 6) elseif box then solve(script, back, box) end
+  elseif SOLVE <= kind then
+    solve(script, back, SOLVE)
+  end
+  kind = nil
+end
 return "room|" .. room .. "|" .. table.concat(codes[1]) .. "|" .. table.concat(codes[2]) ..
-       "|" .. table.concat(escape.log or {}, ";")
+       "|" .. (kind or "") .. "|" .. table.concat(escape.log or {}, ";")

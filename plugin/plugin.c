@@ -43,8 +43,9 @@ static void publish(const char *text) {
 
 static void tick(void *L) {
     static char last[64];
-    char head[64], script[sizeof STORY_LUA + 64];
-    snprintf(head, sizeof head, "local DELAY, SLOT = %ld, %ld ", shared->text_delay, shared->autoload_slot);
+    char head[96], script[sizeof STORY_LUA + 96];
+    snprintf(head, sizeof head, "local DELAY, SLOT, SOLVE = %ld, %ld, %ld ", shared->text_delay, shared->autoload_slot,
+             InterlockedExchange(&shared->solve, 0));
     int size = snprintf(script, sizeof script, "%s%s", head, STORY_LUA);
 
     // Leave the Lua stack as we found it without needing lua_settop: a function

@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher works with the Steam version. The guide panel, latest-save option and text speed slider work in a stand-in game but still need confirming in the real one. A one-button puzzle solve and visual upgrades are planned.
+**Status:** the launcher works with the Steam version. The guide panel, one-button puzzle solve, latest-save option and text speed slider work in a stand-in game but still need confirming in the real one. Visual upgrades are planned.
 
 ## Setup
 
@@ -22,6 +22,7 @@ No game files are replaced. The launcher loads the plugin into the running game.
 - **Straight into the game.** Skips the 999/VLR selection window and uses the video settings saved by the original launcher.
 - **Latest save.** Opens the save you wrote last (English version only). Turn it off in the panel or with `LoadLatestSave=0`.
 - **Guide panel.** Hold **Ctrl+G** or **L3+R3** for 5 seconds. In an escape room it explains how to solve the room, one step at a time or all at once, with diagrams and the safe codes for your save. It covers all 16 rooms and leaves the story out of it.
+- **One-button solve.** With a puzzle open on screen, the panel offers **Solve this puzzle**. Puzzles with two answers let you pick the exit or the file. It solves only the open puzzle: you still find and use items yourself, and votes and story choices are never touched.
 - **Text speed.** A slider in the panel, from 10% to 1000% of the game's speed, or instant.
 - **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` when they have changed. Backups are never deleted.
 

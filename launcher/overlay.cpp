@@ -26,7 +26,7 @@ const RoomName kRooms[] = {
     {"recreation", L"Rec Room"},    {"storehouse", L"Pantry"},      {"treat", L"Treatment Center"},
 };
 
-enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SPEED, ITEM_SIZE, ITEM_LOAD, ITEM_PLAY, ITEM_CLOSE };
+enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE, ITEM_LOAD, ITEM_PLAY, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -38,7 +38,7 @@ struct Overlay {
     bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
     int speed = 100, text_size = 100, steps_shown = 1, width = 0, height = 0;
     float scale = 1;
-    std::string state, room;
+    std::string state, room, puzzle;
     std::vector<Step> steps;
     std::vector<Item> items;  // In the order the D-pad visits them.
     ItemId selected = ITEM_NEXT;
@@ -117,12 +117,15 @@ BOOL CALLBACK find_window(HWND w, LPARAM) {
 }
 
 void update_steps() {
-    // room|<id>|<exit code>|<file code>|<recent touches>
+    // room|<id>|<exit code>|<file code>|<open puzzle>|<recent touches>
     std::vector<std::string> f;
     std::string part;
     for (char c : g->state + "|") { if (c == '|') { f.push_back(part); part.clear(); } else part += c; }
     std::string room = f[0] == "room" && f.size() >= 4 ? f[1] : "";
     std::string key = room.empty() ? "" : f[1] + f[2] + f[3];
+    // Empty, the number of answers, "boxes" or "file"; story.lua explains them.
+    g->puzzle = "";
+    for (const char *known : {"1", "2", "boxes", "file"}) if (!room.empty() && f.size() > 4 && f[4] == known) g->puzzle = known;
     static std::string last_key = "?";
     if (key == last_key) return;
     last_key = key;
@@ -206,6 +209,11 @@ void activate(ItemId id) {
     case ITEM_ALL:
         g->full = !g->full;
         ini_save(L"Guide", L"ShowFullSolution", g->full);
+        break;
+    case ITEM_SOLVE: case ITEM_SOLVE_FILE:
+        g->shared->solve = id == ITEM_SOLVE ? 1 : 2;
+        g->selected = ITEM_NEXT;
+        set_controller(false);  // The game carries on from here.
         break;
     case ITEM_SPEED: break;
     case ITEM_SIZE: set_text_size(g->text_size >= 200 ? 80 : g->text_size + 10); break;
@@ -456,6 +464,15 @@ void draw(Graphics &gr) {
         if (g->full || more) p.button(ITEM_ALL, g->full ? L"One at a time" : L"Full solution", half + 10 * s, half);
         p.y += 48 * s;
     }
+    if (!g->puzzle.empty()) {
+        float half = (p.w - 10 * s) / 2;
+        bool both = g->puzzle == "2" || g->puzzle == "boxes";
+        if (g->puzzle != "file")
+            p.button(ITEM_SOLVE, g->puzzle == "boxes" ? L"Open the next box" : both ? L"Solve for the exit" : L"Solve this puzzle",
+                     0, both ? half : p.w);
+        if (g->puzzle != "1") p.button(ITEM_SOLVE_FILE, L"Solve for the file", both ? half + 10 * s : 0, both ? half : p.w);
+        p.y += 48 * s;
+    }
 
     // Options sit at the bottom, or follow a guide too long to leave room for them.
     p.y = std::max(p.y, g->height - 306 * s - g->scroll);
@@ -486,8 +503,12 @@ void draw(Graphics &gr) {
 // Picks another item if the selected button has gone. TRUE if it had to.
 bool fix_selection() {
     for (auto &item : g->items) if (item.id == g->selected) return false;
-    // Not "Hide last step", so pressing A for each new step never undoes one.
-    g->selected = g->items[g->items[0].id == ITEM_PREV ? 1 : 0].id;
+    // Not "Hide last step" or a solve button, so pressing A for each new step never does more than that.
+    for (auto &item : g->items) {
+        if (item.id == ITEM_PREV || item.id == ITEM_SOLVE || item.id == ITEM_SOLVE_FILE) continue;
+        g->selected = item.id;
+        break;
+    }
     return true;
 }
 
