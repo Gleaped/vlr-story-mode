@@ -8,3 +8,7 @@ build/VLRLauncher.exe: launcher/main.c launcher/VLRLauncher.ini
 
 clean:
 	rm -rf build
+
+build/extract_scripts.exe: tools/extract_scripts.c
+	mkdir -p build
+	$(CC) -std=gnu11 -O2 -Wall -Wextra -static -o $@ $<
