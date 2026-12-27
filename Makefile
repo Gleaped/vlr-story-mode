@@ -25,9 +25,6 @@ build/story_lua.h: plugin/story.lua | build
 build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/visuals.c plugin/visuals.h plugin/shared.h build/story_lua.h
 	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c plugin/visuals.c $(MINHOOK) -lwinmm
 
-build/extract_scripts.exe: tools/extract_scripts.c | build
-	$(CC) $(CFLAGS) -static -o $@ $<
-
 # Stand-in game for testing under Wine. LUA_SRC is a Lua 5.1 source folder.
 build/fake/ze2.exe: $(wildcard tests/*) | build
 	mkdir -p build/fake
