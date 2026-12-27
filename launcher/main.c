@@ -1,0 +1,253 @@
+// Starts Virtue's Last Reward directly, skipping the 999/VLR selection window.
+//
+// Steam launch options:  "<path>\VLRLauncher.exe" %command%
+// Steam expands %command% to the stock Launcher.exe, which tells us where the
+// game is and what to run when the player asks for the original selector.
+#define _WIN32_WINNT 0x0601
+#include <windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <wchar.h>
+
+#define PATH_CAP 1024
+#define APP_ID L"477740"
+#define SETTINGS_SUBDIR L"\\My Games\\Zero Escape The Nonary Games"
+
+static wchar_t g_log_path[PATH_CAP];
+
+static void log_line(const wchar_t *fmt, ...) {
+    if (!g_log_path[0]) return;
+    FILE *f = _wfopen(g_log_path, L"a, ccs=UTF-8");
+    if (!f) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    fwprintf(f, L"%04d-%02d-%02d %02d:%02d:%02d  ", t.wYear, t.wMonth, t.wDay,
+             t.wHour, t.wMinute, t.wSecond);
+    va_list args;
+    va_start(args, fmt);
+    vfwprintf(f, fmt, args);
+    va_end(args);
+    fputwc(L'\n', f);
+    fclose(f);
+}
+
+static BOOL join(wchar_t *out, const wchar_t *a, const wchar_t *b) {
+    int n = _snwprintf(out, PATH_CAP, L"%ls%ls", a, b);
+    if (n < 0 || n >= PATH_CAP) { out[0] = 0; return FALSE; }
+    return TRUE;
+}
+
+static BOOL is_file(const wchar_t *path) {
+    DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static BOOL is_dir(const wchar_t *path) {
+    DWORD a = GetFileAttributesW(path);
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+static void strip_name(wchar_t *path) {
+    wchar_t *slash = wcsrchr(path, L'\\');
+    if (slash) *slash = 0;
+}
+
+static BOOL has_game(const wchar_t *dir) {
+    wchar_t exe[PATH_CAP];
+    return join(exe, dir, L"\\ze2.exe") && is_file(exe);
+}
+
+static BOOL find_game_dir(const wchar_t *own_dir, const wchar_t *ini,
+                          int argc, wchar_t **argv, wchar_t *out) {
+    for (int i = 1; i < argc; i++) {
+        if (wcslen(argv[i]) >= PATH_CAP) continue;
+        wcscpy(out, argv[i]);
+        strip_name(out);
+        if (has_game(out)) return TRUE;
+    }
+    GetPrivateProfileStringW(L"Launcher", L"GameFolder", L"", out, PATH_CAP, ini);
+    if (out[0] && has_game(out)) return TRUE;
+    wcscpy(out, own_dir);
+    return has_game(out);
+}
+
+static BOOL ini_bool(const wchar_t *key, const wchar_t *ini) {
+    wchar_t v[16];
+    GetPrivateProfileStringW(L"RenderOption", key, L"False", v, 16, ini);
+    return _wcsicmp(v, L"true") == 0 || wcscmp(v, L"1") == 0;
+}
+
+// Reproduces the argument string the stock launcher builds from launcher.ini.
+static void build_game_args(const wchar_t *settings, const wchar_t *own_ini,
+                            wchar_t *out, size_t cap) {
+    const wchar_t *s = L"RenderOption";
+    int render = GetPrivateProfileIntW(s, L"render", 0, settings);
+    int window = GetPrivateProfileIntW(s, L"window", 1, settings);
+    // The guide panel needs a borderless game window, not exclusive fullscreen.
+    if (GetPrivateProfileIntW(L"Launcher", L"ForceBorderless", 0, own_ini)) window = 0;
+    // The file stores 0 borderless, 1 windowed, 2 fullscreen; the game expects
+    // 2 borderless, 1 windowed, 0 fullscreen.
+    int window_arg = window == 2 ? 0 : window == 1 ? 1 : 2;
+    _snwprintf(out, cap,
+               L"render=%d window=%d msaa=%d width=%d height=%d vsync=%d filtering=%d hint=%d",
+               render, window_arg,
+               GetPrivateProfileIntW(s, L"msaa", 0, settings),
+               GetPrivateProfileIntW(s, L"width", 960, settings),
+               GetPrivateProfileIntW(s, L"height", 544, settings),
+               ini_bool(L"vsync", settings), ini_bool(L"filtering", settings),
+               GetPrivateProfileIntW(s, L"hint", 0, settings));
+    out[cap - 1] = 0;
+}
+
+static BOOL copy_tree(const wchar_t *from, const wchar_t *to) {
+    if (!CreateDirectoryW(to, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
+    wchar_t pattern[PATH_CAP], src[PATH_CAP], dst[PATH_CAP], name[PATH_CAP];
+    if (!join(pattern, from, L"\\*")) return FALSE;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL ok = TRUE;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (!join(name, L"\\", fd.cFileName) || !join(src, from, name) || !join(dst, to, name)) {
+            ok = FALSE;
+        } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            ok &= copy_tree(src, dst);
+        } else {
+            ok &= CopyFileW(src, dst, TRUE);
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return ok;
+}
+
+static void newest_write(const wchar_t *dir, FILETIME *newest) {
+    wchar_t pattern[PATH_CAP];
+    WIN32_FIND_DATAW fd;
+    if (!join(pattern, dir, L"\\*.dat")) return;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (CompareFileTime(&fd.ftLastWriteTime, newest) > 0) *newest = fd.ftLastWriteTime;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+// Copies the VLR saves to a folder named after the newest save's timestamp, so
+// launching again without saving does not create duplicates. Never deletes.
+static void back_up_saves(const wchar_t *settings_dir, const wchar_t *data_dir) {
+    wchar_t saves[PATH_CAP], sub[PATH_CAP], root[PATH_CAP], target[PATH_CAP], temp[PATH_CAP], name[64];
+    if (!join(saves, settings_dir, L"\\VLR") || !is_dir(saves)) {
+        log_line(L"No VLR saves to back up");
+        return;
+    }
+    FILETIME newest = {0}, local;
+    SYSTEMTIME t;
+    if (join(sub, saves, L"\\english")) newest_write(sub, &newest);
+    if (join(sub, saves, L"\\japanese")) newest_write(sub, &newest);
+    if (!newest.dwHighDateTime) {
+        log_line(L"No VLR saves to back up");
+        return;
+    }
+    FileTimeToLocalFileTime(&newest, &local);
+    FileTimeToSystemTime(&local, &t);
+    _snwprintf(name, 64, L"\\%04d-%02d-%02d_%02d-%02d-%02d", t.wYear, t.wMonth, t.wDay,
+               t.wHour, t.wMinute, t.wSecond);
+    if (!join(root, data_dir, L"\\save-backups") || !join(target, root, name)) return;
+    if (is_dir(target)) {
+        log_line(L"Saves unchanged since backup %ls", target);
+        return;
+    }
+    CreateDirectoryW(root, NULL);
+    // Copy under a temporary name so an interrupted copy never looks complete.
+    _snwprintf(name, 64, L"\\incomplete-%lu", GetCurrentProcessId());
+    if (!join(temp, root, name)) return;
+    if (copy_tree(saves, temp) && MoveFileW(temp, target)) {
+        log_line(L"Backed up saves to %ls", target);
+    } else {
+        log_line(L"Save backup FAILED (error %lu)", GetLastError());
+    }
+}
+
+static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t *dir, DWORD *code) {
+    wchar_t cmd[PATH_CAP * 2];
+    _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" %ls", exe, args);
+    cmd[PATH_CAP * 2 - 1] = 0;
+    log_line(L"Starting %ls", cmd);
+    STARTUPINFOW si = {.cb = sizeof si};
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+        log_line(L"Could not start it (error %lu)", GetLastError());
+        return FALSE;
+    }
+    CloseHandle(pi.hThread);
+    DWORD begin = GetTickCount();
+    // Stay alive until the game closes so Steam keeps counting it as running.
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    GetExitCodeProcess(pi.hProcess, code);
+    CloseHandle(pi.hProcess);
+    log_line(L"Exited with code 0x%lx after %lu s", *code, (GetTickCount() - begin) / 1000);
+    return TRUE;
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
+    (void)inst; (void)prev; (void)cmdline; (void)show;
+    // Read the key first: the player may let go while we are working.
+    BOOL want_selector = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+
+    int argc;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    wchar_t own_dir[PATH_CAP], own_ini[PATH_CAP], game_dir[PATH_CAP], exe[PATH_CAP];
+    wchar_t data_dir[PATH_CAP] = L"", settings_dir[PATH_CAP] = L"", settings[PATH_CAP] = L"";
+    wchar_t folder[MAX_PATH], args[512];
+    DWORD code = 1;
+
+    GetModuleFileNameW(NULL, own_dir, PATH_CAP);
+    strip_name(own_dir);
+    join(own_ini, own_dir, L"\\VLRLauncher.ini");
+
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, folder)) &&
+        join(data_dir, folder, L"\\VLRLauncher")) {
+        CreateDirectoryW(data_dir, NULL);
+        join(g_log_path, data_dir, L"\\launcher.log");
+    }
+    if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, folder)) &&
+        join(settings_dir, folder, SETTINGS_SUBDIR)) {
+        join(settings, settings_dir, L"\\launcher.ini");
+    }
+
+    if (!argv || !find_game_dir(own_dir, own_ini, argc, argv, game_dir)) {
+        log_line(L"Game folder not found");
+        MessageBoxW(NULL,
+                    L"Couldn't find ze2.exe.\n\nSet GameFolder in VLRLauncher.ini, or use this as the "
+                    L"game's Steam launch option:\n\"<path>\\VLRLauncher.exe\" %command%",
+                    L"VLR Launcher", MB_ICONERROR);
+        return 1;
+    }
+
+    if (want_selector) {
+        log_line(L"Shift held: opening the original selector");
+        join(exe, game_dir, L"\\Launcher.exe");
+        return run_and_wait(exe, L"", game_dir, &code) ? (int)code : 1;
+    }
+
+    // Without these the game would hand control back to Steam, which reopens the selector.
+    if (!GetEnvironmentVariableW(L"SteamAppId", NULL, 0)) SetEnvironmentVariableW(L"SteamAppId", APP_ID);
+    if (!GetEnvironmentVariableW(L"SteamGameId", NULL, 0)) SetEnvironmentVariableW(L"SteamGameId", APP_ID);
+
+    if (data_dir[0] && settings_dir[0] &&
+        GetPrivateProfileIntW(L"Launcher", L"BackUpSaves", 1, own_ini))
+        back_up_saves(settings_dir, data_dir);
+
+    build_game_args(settings, own_ini, args, 512);
+    join(exe, game_dir, L"\\ze2.exe");
+    if (!run_and_wait(exe, args, game_dir, &code)) {
+        MessageBoxW(NULL, L"Virtue's Last Reward could not be started. Details are in "
+                          L"%LOCALAPPDATA%\\VLRLauncher\\launcher.log.",
+                    L"VLR Launcher", MB_ICONERROR);
+        return 1;
+    }
+    return (int)code;
+}
