@@ -1,6 +1,6 @@
 -- Mock of the game's script tables, following the structure of the real ones.
 MES, NOVEL = {TEXT = {SPEED = 0}}, {TEXT = {SPEED = 0}}
-PASSWORD = {ab_room = {{1,2,1,3,1,1,4,1,1}, {1,1,4,1,2,1,1,3,1}}}
+PASSWORD = setmetatable({}, {__index = function() return {{1,2,1,3,1,1,4,1,1}, {1,1,4,1,2,1,1,3,1}} end})
 escape = {exist = false, log = {}}
 SKIP_MODE = 1
 local events = {}
@@ -43,7 +43,11 @@ local script = coroutine.create(function()
   start.title(0); start.title(0)
   escape.exist, escape.room_name = true, "ab_room"
   table.insert(escape.log, 1, "[TOUCH] door")
-  while true do coroutine.yield() end
+  while true do
+    local f = io.open("room.txt")  -- A test can move us to another room.
+    if f then escape.room_name = f:read("*l") or escape.room_name; f:close() end
+    coroutine.yield()
+  end
 end)
 local last
 function frame(i)

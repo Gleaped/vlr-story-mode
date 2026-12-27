@@ -1,7 +1,9 @@
 // The panel along the right side of the game: puzzle guide and options.
 #include "common.h"
+#include "guide.h"
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <string>
@@ -26,8 +28,6 @@ const RoomName kRooms[] = {
 
 enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SPEED, ITEM_SIZE, ITEM_LOAD, ITEM_PLAY, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
-
-struct Step { wstring text; std::string grid; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
 
@@ -126,16 +126,16 @@ void update_steps() {
     static std::string last_key = "?";
     if (key == last_key) return;
     last_key = key;
+    // Leaving a room for a menu and coming back shouldn't start its guide over.
+    static std::map<std::string, int> progress;
+    static std::string shown_key;
+    progress[shown_key] = g->steps_shown;
+    shown_key = key;
     g->room = room;
-    g->steps.clear();
-    g->steps_shown = 1;
+    g->steps_shown = progress.count(key) ? progress[key] : 1;
+    g->steps = room.empty() ? std::vector<Step>() : guide_steps(room, f[2], f[3]);
     g->scroll = 0;
     g->selected = ITEM_NEXT;
-    if (!room.empty()) {
-        g->steps.push_back({L"Enter this pattern on the room's safe to get out.", f[2]});
-        g->steps.push_back({L"Optional: enter this second pattern on the same safe for the secret file. "
-                            L"It's gold on Hard and silver on Easy.", f[3]});
-    }
     g->dirty = true;
 }
 
@@ -306,6 +306,93 @@ struct Painter {
     }
 };
 
+Color named_color(char c) {
+    switch (c) {
+    case 'r': return Color(255, 224, 82, 82);
+    case 'b': return Color(255, 78, 134, 240);
+    case 'g': return Color(255, 76, 186, 98);
+    case 'y': return Color(255, 244, 208, 70);
+    case 'p': return Color(255, 170, 98, 222);
+    case 'o': return Color(255, 242, 146, 58);
+    case 'k': return Color(255, 6, 8, 10);
+    default: return Color(255, 236, 240, 244);
+    }
+}
+
+// Letters and numbers in a grid, some on colored cells.
+float draw_table(Painter &p, const std::string &data) {
+    auto rows = split_words(data, '/');
+    size_t columns = 1;
+    for (auto &row : rows) columns = std::max(columns, split_words(row, ' ').size());
+    bool words = false;
+    for (auto &row : rows) for (auto &cell : split_words(row, ' ')) words |= cell.size() > 3;
+    float h = 40 * p.s, w = words ? p.w / columns : std::min(h, p.w / columns);
+    if (!words) h = w;
+    Pen pen(Color(255, 92, 106, 120), 1.5f * p.s);
+    Font font(&p.family, 17 * p.s, FontStyleBold, UnitPixel);
+    StringFormat f;
+    f.SetAlignment(StringAlignmentCenter);
+    f.SetLineAlignment(StringAlignmentCenter);
+    float y = p.y;
+    for (auto &row : rows) {
+        float x = p.x;
+        for (auto &cell : split_words(row, ' ')) {
+            RectF box(x, y, w, h);
+            bool colored = cell.size() > 1 && cell[1] == ':';
+            if (colored || cell == "#") {
+                SolidBrush back(colored ? named_color(cell[0]) : Color(255, 255, 206, 92));
+                p.gr.FillRectangle(&back, box);
+            }
+            std::string label = colored ? cell.substr(2) : cell == "#" || cell == "." ? "" : cell;
+            SolidBrush ink(colored ? Color(255, 10, 14, 18) : Color(255, 240, 244, 248));
+            p.gr.DrawString(wstring(label.begin(), label.end()).c_str(), -1, &font, box, &f, &ink);
+            p.gr.DrawRectangle(&pen, box);
+            x += w;
+        }
+        y += h;
+    }
+    return y - p.y;
+}
+
+// Lines, dots and shapes. The markup is described in guide.txt.
+float draw_drawing(Painter &p, const std::string &data) {
+    float w = 1, h = 1;
+    sscanf(data.c_str(), "%f %f", &w, &h);
+    float unit = std::min(p.w / w, 300 * p.s / h);
+    for (auto &part : split_words(data, ';')) {
+        auto words = split_words(part, ' ');
+        if (words.size() < 3) continue;
+        std::vector<PointF> points;
+        for (auto &word : words) {
+            float px, py;
+            if (sscanf(word.c_str(), "%f,%f", &px, &py) == 2) points.push_back(PointF(p.x + px * unit, p.y + py * unit));
+        }
+        Color color = named_color(words[1][0]);
+        SolidBrush brush(color);
+        if (words[0] == "grid") {
+            Pen pen(Color(255, 92, 106, 120), 1.5f * p.s);
+            int columns = atoi(words[1].c_str()), rows = atoi(words[2].c_str());
+            for (int i = 0; i < columns * rows; i++)
+                p.gr.DrawRectangle(&pen, p.x + (i % columns) * unit, p.y + (i / columns) * unit, unit, unit);
+        } else if (words[0] == "line" && points.size() > 1) {
+            Pen pen(color, 6 * p.s);
+            pen.SetLineJoin(LineJoinRound);
+            p.gr.DrawLines(&pen, points.data(), (INT)points.size());
+        } else if (words[0] == "dot" && !points.empty()) {
+            float r = 13 * p.s;
+            Pen ring(Color(255, 240, 244, 248), 2 * p.s);
+            RectF disc(points[0].X - r, points[0].Y - r, 2 * r, 2 * r);
+            p.gr.FillEllipse(&brush, disc);
+            p.gr.DrawEllipse(&ring, disc);
+        } else if (words[0] == "fill" && points.size() > 2) {
+            Pen outline(Color(255, 16, 20, 26), 2 * p.s);
+            p.gr.FillPolygon(&brush, points.data(), (INT)points.size());
+            p.gr.DrawPolygon(&outline, points.data(), (INT)points.size());
+        }
+    }
+    return h * unit;
+}
+
 const wchar_t *symbol_word(char c) { return c == '2' ? L"moon" : c == '3' ? L"star" : L"sun"; }
 
 wstring describe(const std::string &cells) {
@@ -351,9 +438,16 @@ void draw(Graphics &gr) {
         for (int i = 0; i < shown && i < (int)g->steps.size(); i++) {
             p.y += p.text(L"Step " + std::to_wstring(i + 1) + L" of " + std::to_wstring(g->steps.size()), 14, accent, true) + 2 * s;
             p.y += p.text(g->steps[i].text, 18, white) + 10 * s;
-            float grid = p.grid(g->steps[i].grid);
-            p.text(describe(g->steps[i].grid), 16, dim, false, grid + 14 * s);
-            p.y += grid + 18 * s;
+            for (auto &figure : g->steps[i].figures) {
+                if (figure.kind == Figure::TABLE) p.y += draw_table(p, figure.data) + 14 * s;
+                else if (figure.kind == Figure::DRAWING) p.y += draw_drawing(p, figure.data) + 14 * s;
+                else {
+                    float grid = p.grid(figure.data);
+                    p.text(describe(figure.data), 16, dim, false, grid + 14 * s);
+                    p.y += grid + 14 * s;
+                }
+            }
+            p.y += 8 * s;
         }
         float half = (p.w - 10 * s) / 2;
         bool more = shown < (int)g->steps.size();

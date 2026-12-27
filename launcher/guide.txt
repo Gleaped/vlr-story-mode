@@ -1,0 +1,399 @@
+# The steps shown in the guide panel, one per line.
+#
+# {exit} and {file} draw this save's own safe codes.
+# {table a b / c d} draws a grid. "." is an empty cell, "#" a filled one, "r:6" a 6 on red.
+#   Colors: r red, b blue, g green, y yellow, p purple, w white, o orange, k black.
+# {draw W H; ...} draws in a W by H area:
+#   grid 6 5 | line color x,y x,y ... | dot color x,y | fill color x,y x,y ...
+# \n starts a new line within a step.
+#
+# Keep story spoilers out, including what the safes hold.
+
+[ab_room]
+Look at the framed poster and count the people on it: 7 are old and 4 are babies.
+
+Use the panel by the door with the rabbit on it. Press the old person 7 times, so it shows 7, then confirm. You get a panel showing a baby: set it to 4 and confirm.
+
+A last panel shows a rabbit. Set it to 0 and confirm for the blue card. Then set it to 3 and confirm for the red card.
+
+Take the pin out of the fire extinguisher in the corner. Use it on the keyhole of the extinguisher case in the opposite corner. Inside are four socket tips.
+
+Take the four handles from the colored ends of the handrails.
+
+Combine each handle with a tip: red with the hexagon, yellow with the triangle, blue with the square and green with the pentagon.
+
+Use the four finished tools on the matching bolts of the grate to the right of the door.
+
+Solve the sliding maze behind the grate with these moves: right, up, right, up, right, down, left, down, right, up, right. You get the green card.
+
+Put the blue and green cards in the red machine. Its screen shows the code that opens the safe.
+
+Optional: put the red and green cards in the machine for a second code. Enter it on the safe for the secret file.{file}
+
+Enter this code on the safe and take the key.{exit}
+
+Use the key on the lock above the rabbit panel, then press the button.
+
+[ab_room2]
+Be quick, there's a time limit. Open the safe with the same code as last time.{exit}
+
+Take the key, use it on the lock above the rabbit panel, then press the button.
+
+[lounge]
+At the bar, take the clock hands from the martini glass, and take the empty glasses.
+
+Go behind the bar. On the top shelf, a globe piece is hidden to the right of the drinks. Also take the ten bottles from the left side.
+
+Search the tables and the couch: a disc and a globe piece are on the table across from the bar, another piece is in front of the couch, and a magazine is behind the couch's left cushion.
+
+Open both panels under the bar shelves. The left one hides the bartender's note. The right one hides the safe, with a globe piece on the shelf below it.
+
+Put the hands on the clock above the couch. Turn the hour hand to GREEN and the minute hand to SUN, which looks like 4:50, then check it.
+
+Combine the globe halves with the disc. Put the finished globe on the curved metal stand on the table.
+
+Mix drinks at the bar: choose a glass, one bottle for the color and one for the shape, then press the button. Pour mistakes down the drain.
+
+Make a Red Moon, a Green Sun and a Blue Planet. Put them on the three coasters in any order. The screen shows the code.
+
+Optional: for the second code, put these on the coasters in this order from left to right: Blue Ocean, White Island, Red Planet. Enter it on the safe for the secret file.{file}
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[dispensary]
+Collect the tools: a metal piece on the bed at the far right, a metal stake on the third bed, a scalpel on the table with the basin and a worn key under it.
+
+At the shelves, take the jar of white powder from the middle of the right side. Open the panel below it for a memory card and a note.
+
+Combine the metal piece and the stake to make a key. Use it and the worn key on the frame of pills by the door.
+
+Slide the tiles in the frame: right, up, left, up, right, up, left, down, right.
+
+On the pill shelf's counter, enter 5 on blue, 6 on yellow and 2 on red. You get a note.
+
+Use the scalpel on the bed in the middle to get a dirty sheet. Use the memory card in the monitor on the wall.
+
+Pour the white powder into the basin. Fill the empty jar at the sink, pour that in too, then wash the dirty sheet in it.
+
+Go back to the pill shelf's counter. Enter 2, 2 and 1 for the second sheet.
+
+Put the sheet on the bed marked ADAM. Press the red button and run the scan.
+
+On the scan's letter grid, spell CURED with the marked letters, then check it.{table Q g:D L I F / G g:C T g:U K / Y M A P W / O S H g:E X / J g:R N V B}
+
+Optional: spell FOUND on the same grid for a second code. The safe is the door at the bottom left of the pill shelf. Enter the code there for the secret file.{table Q b:D L I b:F / G C T b:U K / Y M A P W / b:O S H E X / J R b:N V B}{file}
+
+Enter this code on the safe at the bottom left of the pill shelf, take the key and use it on the exit.{exit}
+
+[cabin]
+Take the key parts from the desks in rooms 2 and 4 and combine them. Use the key on the handcuffs holding room 3's door.
+
+In room 3, take the box cutter from the desk and the foil from the unlocked locker. Cut the foil until you have all four patterns.
+
+Unlock room 2's locker with the numbers 4, 9, 8, 5, then press Enter. Take the cassette.
+
+Use the cassette in room 3's phone and listen to it.
+
+In room 1, dial 2592 on the phone. After the message, dial 2652 to open the phone's lid, and take the pin.
+
+Unlock room 4's locker with 3, 4, 7, 2 and Enter. Take the toy coin.
+
+Use the coin on the poster in room 4 and scratch off every silver patch. Scroll down for the lower half.
+
+Open the lock on room 1's locker with the pin.
+
+Optional: enter 9, 8, 6, 1 on room 1's locker for the second code. Enter it on the safe for the secret file.{file}
+
+Enter 1, 9, 8, 6 on room 1's locker. The screen inside shows the code that opens the safe.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[gaulem]
+Collect everything loose: the radio next to the robot on the table, the rusty key in the toolbox on the shelf, the blue battery and the binder in the locker at the far right.
+
+Find three chevron blocks: on the robot's head, on the shelf and in the lab coat in the middle locker. Look at the name tag on the coat in the locker at the far left too, and at the poster of an eye.
+
+Put the radio on the computer desk. Press the button that moves the marker 7 spaces twice, then the one that moves it 3 spaces twice. Check it to turn on the computer.
+
+Press the button above the safe to lower the robot. Dip the rusty key in the oil, then use it on the toolbox. Take the detergent, the screwdriver and the silver key.
+
+Use the silver key on the drawer under the monitor. The top drawer has the last block, the middle one a handle and the bottom one a tablet. Use the screwdriver there.
+
+Combine the chevron blocks and use them on the matching shape. Use the handle on the star-shaped hole behind the robot's table.
+
+Search the robots for a battery and a pair of boxers. Soak the boxers in detergent and wipe up the oil. The voltage panel under it needs 120.
+
+Turn the tiles so the current runs from left to right along this line. It passes 35, 10, 30, 40 and 5, which add up to 120.{draw 6 5; grid 6 5; line y 0,0.5 0.5,0.5 0.5,1.5 1.5,1.5 1.5,2.5 0.5,2.5 0.5,3.5 1.5,3.5 1.5,4.5 2.5,4.5 2.5,3.5 3.5,3.5 3.5,2.5 4.5,2.5 4.5,1.5 5.5,1.5 5.5,2.5 6,2.5}
+
+Press the big red button on the console.
+
+Put both batteries in the tablet to turn it on.
+
+Optional: type REMINISCENCE on the tablet for a second code. Enter it on the safe for the secret file.{file}
+
+Type BEACONOFHOPE on the tablet. It shows the code that opens the safe.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[recreation]
+Take the extension cord from the rabbit ride and use it to plug in the jukebox. Look at the pool poster, and take the balls from the top of the refrigerator.
+
+Open the refrigerator for a scrap of felt and a bottle of luminol. Use both on the pool table. Take the note to the right of the dartboard.
+
+Turn off the lights and look at the pool table again. The glowing marks show where each ball goes, and in what order.
+
+Sink the balls in this order: 4 in the upper right pocket, 1 in the lower left, 13 in the upper left, 2 in the middle right, 6 in the lower right, 9 in the middle left. You get dart tips.
+
+Take the weapons from the suits of armor. Give the axe to the armor on the left of the one with the shield, then press the round button by the stage. The shield breaks and drops a wrench.
+
+Combine the wrench with the pool cue. Use it to open the coin box on the rabbit ride, and take the tokens.
+
+Put a token in the rabbit ride and look at the photo you get.
+
+Choose Z9 and then D1 on the jukebox. Put the gold discs it gives you in the frames. This opens the case with the darts, so combine them with the tips.
+
+Play darts and hit these three, in any order: red 17 in the middle ring, blue 11 in the inner ring and green 8 in the inner ring. The total is 91, and the screen shows the code.
+
+Optional: play again and hit red 6 in the inner ring, blue 11 in the inner ring and green 20 in the middle ring. Enter this second code on the safe for the secret file.{file}
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[storehouse]
+Take the four water tanks from the dolly. Two say basic, one neutral and one acidic.
+
+Take the metal piece from the dolly's drawer and the button part from the right of the table. Combine them, and put the button in the side of the ice table.
+
+Take the warm drawer from the dolly and the beaker. Move the wheeled cabinets by their red buttons to reach the first binder, then the second binder and the pH chemical. Look at the calendar on the wall as well.
+
+Slide the ice cubes: right, down, left, down, right, down, left, right, down, left, down. The key cube melts if you take more moves than this.
+
+Take the ice cube and combine it with the warm drawer. Put the drawer back in the dolly, then take out the ID card.
+
+At the water machine, fill both basic tanks with the +3 button, the neutral tank with the +1 button and the acidic tank with the -2 button.
+
+On the touchscreen by the shelves, enter each of these for a box of rations: 123-E-3, 123-B-14, 456-A-7, 789-A-6 and 101112-G-6.
+
+Optional: enter 101112-B-13 on the same screen for a second code. Enter it on the safe for the secret file.{file}
+
+Put the rations, the water tanks and the ID card in the dolly to turn on its screen.
+
+Fill the menu so that each column has these boxes: red is meat, blue fish, green salad, purple pasta and yellow soup. The order within a column doesn't matter.{table r: b: r: r: r: / b: g: r: b: b: / g: g: g: b: p: / p: y: p: g: p: / y: y: y: p: y:}
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[decompression]
+Use the lift to go up. Take the binder on the table by the safe, then open the lockers until you find the protective suits.
+
+Search the bench for a tablet, and the console for a key. Look at the drawing of colored dots too.
+
+The chamber door needs three lines that don't cross. Link green with yellow, orange with red, and white with black.{draw 7 7; line g 6.5,3.5 5.63,3.5 5,2 3.5,1.37 3.5,0.5 1.38,1.38; line o 5.62,5.62 5,5 4.35,4.35 4.7,3.5 3.5,3.5; line w 1.37,3.5 2,2 2.65,2.65 2.3,3.5 2.65,4.35 3.5,4.7; dot g 6.5,3.5; dot y 1.38,1.38; dot o 5.62,5.62; dot r 3.5,3.5; dot w 1.37,3.5; dot k 3.5,4.7; dot p 5.62,1.38; dot b 2,5}
+
+Lift the bottom panel in the lift. Set the symbols to cylinder, hourglass, star, star, diamond, then check them. You get the key to the case.
+
+Search the lockers downstairs for the child's suit and a picture. Take the small doll from the giant rabbit, and plug the tablet into the USB cable by the stool.
+
+Set up the four emitters. One yellow goes at the bottom, by the red cable, and the other at the middle left. One purple goes straight across, and the other at the upper right. Then press the red button.
+
+Take the binder under the machine. When the chamber door has to be solved again, link purple with white, green with blue, and yellow with red.{draw 7 7; line p 5.62,1.38 3.5,0.5 3.5,1.37 2,2 1.37,3.5; line g 6.5,3.5 5.63,3.5 5,2 4.35,2.65 3.5,2.3 2.65,2.65 2.3,3.5 2.65,4.35 2,5; line y 1.38,1.38 0.5,3.5 1.38,5.62 3.5,6.5 3.5,5.63 5,5 4.35,4.35 4.7,3.5 3.5,3.5; dot p 5.62,1.38; dot g 6.5,3.5; dot b 2,5; dot y 1.38,1.38; dot r 3.5,3.5; dot w 1.37,3.5; dot k 3.5,4.7; dot o 5.62,5.62}
+
+Go back upstairs and put the doll and the child's suit on the stool.
+
+Optional: set the machine's three numbers to 1, 1, 7 and check them for a second code. Enter it on the safe for the secret file.{file}
+
+Set the machine's three numbers to 6, 2, 3 and check them. It shows the code that opens the safe.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[labo]
+Take the seeds beside the microscope. From the tray to the left of the machine with two tubes, take two empty capsules and more seeds. Two binders are behind it.
+
+Open the cabinet behind the table for seeds and a binder. From the shelves, take seeds, the roots, the saline and the frog. The last seeds are in the cabinet with the drain.
+
+Take the scalpel from the tray with a lion on it.
+
+Use the frog on the drain, then take the waste tank of ethanol from under it. Use the scalpel on the frog for the blue capsule.
+
+At the pipes, turn all six levers so they point straight down, then pull the switch.
+
+Put the seeds in the beakers by the color of the water, then check them. Red: round with a mark on one half. Yellow: long and striped. Green: round and plain. Light blue: long and plain. Dark blue: round and striped. You get the red capsule.
+
+In the mixer, put the seeds, the saline and the ethanol. Dip an empty capsule in it for the yellow capsule.
+
+Mix the roots, the saline and the ethanol the same way, with the other empty capsule. This gives the green capsule.
+
+Put the capsules in the microscope. One of them brings up a code on the screen, and all four together start a puzzle.
+
+Optional: enter that first code on the safe for the secret file.{file}
+
+In the puzzle, slide the top row left one space, the third row right two spaces and the fifth row right one space. Some rows move together, and that's fine. Each A now faces a T, and each C a G.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[treat]
+Press the button under the monitor on the wall and look at the picture. Take the two plants, and the tablet and the binder beside the safe.
+
+The door to the pods has a four-digit code that changes every time, with no digit used twice. Start with 1234, then 5678. A hit is a right digit in the right place, and a blow is a right digit in the wrong place.
+
+Use those counts to swap digits until you have four hits. If a guess gets no hits and no blows, drop all four of its digits.
+
+Open the lids of the pods. Take the silver key from pod 2 and the white key from pod 1.
+
+Use the white key on the clock above the safe. Take the chip marked NO. 1.
+
+Use the silver key on the fish tank's lid. Move the jellyfish to the lower right: left, up, left, right, right, up. The currents carry them, so wait until they stop each time.
+
+Use the tile you get on the painting of a lion.
+
+Put the chip in the slot by pod 1. Use the withered plant for the red card, and the healthy plant for the green card.
+
+Put both cards in the clock above the safe. Its hands now show 4:05.
+
+Optional: type POUR on the tablet for a second code. Enter it on the safe for the secret file.{file}
+
+Type PAST on the tablet. It shows the code that opens the safe.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[biotope]
+Take the rod from the bench. In the shed, take the shovel and the bronze key.
+
+Dig in three places with the shovel: the mushroom near the exit, the grass mound across from the shed and the white flowers in the next area. You find a silver, a bronze and a gold box.
+
+Take the silver key from the flower pot and the yellow coin from the yellow pepper by the vegetable garden.
+
+Go past the pond with the lions for the metal detector on the gravestone. The scales have the gold key, a small knife and a metal piece.
+
+Use the metal detector to find the red, green and white coins. Cut them out with the knife.
+
+Open the three boxes with the keys of the same color, and combine the three papers.
+
+At the waterfall, press the buttons in this order: left, right, right, left, middle, middle, right.
+
+Combine the metal piece with the rod. Use it in the hollow above the safe to turn day into night.
+
+At the scales, put the coins in order from lightest to heaviest, left to right: red, white, yellow, green. This opens a hidden door with a screen.
+
+Optional: press the stars in this order for a second code: red, blue, yellow, purple, green. Enter it on the safe for the secret file.{file}
+
+Press the stars in this order: purple, blue, yellow, green, red. They are at the bottom left, top middle, bottom right, middle left and center.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[data_room]
+Find the four books in the shelves: the light blue The Stairway, the orange And Lion, the green To The Sun and the red Go Up.
+
+From the desk, take the blue die, the ink, the music box and the paper. The scales have a red die, a 50 g weight and a screwdriver in the drawer.
+
+Use the screwdriver on the music box to get its cylinder. Combine the cylinder, the ink and the paper.
+
+Set the padlock on the box to 05150. Inside are the green die and a bookmark.
+
+Put the books in their places: To The Sun at C-05-18, The Stairway at B-06-30, Go Up at A-05-02 and And Lion at D-07-03.
+
+Take the memory card from the lion and use it in the computer in the middle of the room.
+
+Optional: on the dice board, only the colors matter for the second code. From the start of the puzzle, roll the dice this way.\nRed showing 1: left, left, left, down.\nGreen showing 6: right, right, down.\nGreen showing 4: right four times, up, up.\nBlue showing 3: down three times.\nBlue showing 2: right, up three times.\nRed showing 5: left, left, up, up.
+
+Optional: enter this second code on the safe for the secret file.{file}
+
+On the dice board, colors and numbers both matter for the main code. From the start of the puzzle, roll the dice this way.\nRed showing 1: left, down, left, left.\nBlue showing 3: down, left, down, right, down.\nBlue showing 2: up three times, right.\nRed showing 5: left, left, up, up.\nGreen showing 6: down, right, up, right, down.\nGreen showing 4: right, right, up, right, right, up.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[control]
+Take the USB scanner from the laptop. Behind the boxes to the right of the magenta clock is a clipboard with numbers. The next shelf has a protractor and a compass.
+
+Use the scanner on the clipboard with numbers, then use it at the laptop. It reads 7213.
+
+On the left locker, enter 8, 30, 3, 10 and press return for the rainbow-colored root. On the right locker, enter 7, 2, 1, 3 and press return for part of a disc.
+
+Combine the protractor and the compass. Use them on the ON/OFF poster to learn the switches: on, off, on, off, off, off.
+
+Set the row of levers the same way. On is down.
+
+A lever breaks off. Don't put it back: use it on the wall with the panel of eight levers. In the bottom row, press the first, second and third levers once each, so they point left. Leave the rest hanging down.
+
+Pull the switch, then the Power lever. Put the root and the disc part in the scanner.
+
+In the 3D puzzle, slide the picture to its lowest layer. Then put 6 at the upper left on yellow, 8 at the upper right on red, 9 at the lower left on green and 10 at the lower right on blue.
+
+Optional: use the USB scanner on the clipboard marked TEST, then at the laptop, for a second code. Enter it on the safe for the secret file.{file}
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[chief]
+Turn the globe for the World Map. Take both bottles of brandy and the three sets of books. A tablet is behind the cheaper brandy.
+
+Take the short spear and the slingshot from the suits of armor.
+
+On the large safe, draw three lines that don't cross. Link yellow with purple, red with green, and blue with white.{draw 7 7; line y 4.65,0.68 1.38,1.38 1.99,1.99 1.37,3.5 2.3,3.5 3.5,3.5 4.7,3.5 5.63,3.5 5.01,5.01 5.62,5.62 2.34,6.28; line r 6.34,4.6 5.62,1.38 5.01,1.99 3.5,1.37 3.5,2.3; line b 0.73,2.3 1.38,5.62 1.99,5.01 3.5,5.63 3.5,4.7; dot y 4.65,0.68; dot r 6.34,4.6; dot p 2.34,6.28; dot b 0.73,2.3; dot g 3.5,2.3; dot w 3.5,4.7; dot k 4.35,4.34; dot o 2.72,2.62}
+
+Lay the business cards out by swapping them until they match this. Then look at their backs, which say BOOK 334.{table Bob Ellen Sophie / Ann Chris John / Tony Lola Ian / Carole Michael Kate}
+
+Put the books back so that the four-volume literary analyses come last. The two three-volume sets go first, in either order.
+
+Follow the red line, and use the deer's head on the outlet. A laser turns on.
+
+Put the cheap brandy on the glass shelf where the laser shines, and the expensive brandy above the books.
+
+Force the desk drawer open with the short spear and take the key. Look at the device shaped like a face, and at the photo.
+
+Put the helmet on the armor. Sit in the chair, shoot the target on the balloon with the slingshot, then pull the lever.
+
+Put the battery in the tablet.
+
+Optional: arrange the pieces on the silhouette puzzle like this to make the screen read IILP.{draw 6 2; fill r 2,0 0,2 2,2; fill b 4,0 6,0 4,2; fill y 2,0 4,0 3,1; fill g 2,0 2,1 3,1; fill p 2,1 3,1 3,2 2,2; fill o 3,1 4,0 4,1 3,2; fill w 3,2 4,1 4,2}
+
+Optional: type IILP on the tablet for a second code. Enter it on the safe for the secret file.{file}
+
+Type HELP on the tablet. It shows the code that opens the safe.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
+
+[monitor]
+Open the door to the left of the green chair and turn on all nine switches.
+
+Take the hourglasses to the right of the locked exit, then turn off the lights with the switch that has a lion on it. Letters now glow on the stairs.
+
+At the red chair, type TMJYUVGJ. On its puzzle, press the two triangles in the middle, then the two hexagons in the middle.
+
+At the green chair, type ADGB. On its puzzle, press the four pink hexagons.
+
+At the yellow chair, type SGDQNY. On the hourglass puzzle, enter 0407091115.
+
+Open the new icon at the yellow chair, then look at the nine screens above.
+
+Optional: go back to the nine switches and leave only these three on. Then spell SHE KNOWS EVERYTHING at the yellow chair.{table . . . / . . # / . # #}
+
+Optional: look at the nine screens for the second code, and enter it on the safe for the secret file.{file}
+
+For the main code, leave only these six switches on. Then spell I WAS YOU WILL BE ME at the yellow chair.{table # # # / # # . / # . .}
+
+Look at the nine screens for the code. Enter it on the safe, take the key and use it on the exit.{exit}
+
+[final]
+Walls: tap only the marked tiles, and tap a wrong one again to undo it. The bottom row here is the one along the floor. Start with the wall that has the exit.{table . . . . . . . / # . . . . . . / # . . . . . . / # . . . . . . / # . . . . . .}
+
+On the wall to the right of the exit, tap these.{table . . . . . . . / . . . . . . . / # # # . . . . / # # . # # # . / # # . # # # .}
+
+On the wall across from the exit, tap these.{table . . . . . . . / . . . . . . . / . . . . . . # / . . # . . . . / . # # . . . .}
+
+On the wall to the left of the exit, tap these.{table . . . . . . . / . . . . . . . / . . . . . . # / # . . . . . # / # . . . . . #}
+
+Look at the four books on the bookshelf for three pictures. Take the darts from the left side of the display case.
+
+Dice table: roll the dice this way from the start of the puzzle.\nRed showing 6: right, down four times.\nRed showing 5: right, right, down, left, left.\nGreen showing 1: right four times, down, left, down.
+
+Then green showing 3: up, right, up, up, right.\nBlue showing 6: left, down three times, left.\nBlue showing 2: up, right three times, up.\nTake the blue card.
+
+Darts: throw in this order. First green 13 in the inner ring, then blue 14 in the middle ring, then red 11 in the inner ring. Take the green card.
+
+On the big computer's panel, press the red triangles at the bottom, then every green hexagon, until all the shapes match the cabinet. Take the red card.
+
+Put the three cards in the screen to the right of the exit to start the AB Game.
+
+Optional: for the second code, choose Betray in round 1 with US and D, A and C, B and E. In rounds 2 and 3, choose Ally with US and C, A and E, B and D. Enter the code on the safe for the secret file.{file}
+
+For the main code, choose Ally in all three rounds. Each time, pair US with C, A with E and B with D.
+
+Enter this code on the safe, take the key and use it on the exit.{exit}
