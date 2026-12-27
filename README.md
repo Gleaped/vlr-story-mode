@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. Controllers, streaming and most puzzles have only been tested in a stand-in game. Visual upgrades are planned.
+**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming and most puzzles have only been tested in a stand-in game.
 
 ## Setup
 
@@ -24,6 +24,8 @@ No game files are replaced. The launcher loads the plugin into the running game.
 - **Guide panel.** Hold **Ctrl+G** or **L3+R3** for 5 seconds. In an escape room it explains how to solve the room, one step at a time or all at once, with diagrams and the safe codes for your save. It covers all 16 rooms and leaves the story out of it.
 - **One-button solve.** With a puzzle open on screen, the panel offers **Solve this puzzle**. Puzzles with two answers let you pick the exit or the file. It solves only the open puzzle: you still find and use items yourself, and votes and story choices are never touched.
 - **Text speed.** A slider in the panel, from 10% to 1000% of the game's speed, or instant.
+- **Better picture.** Lights the characters per pixel from their real shape, with warm shadows on skin, and keeps textures and painted backgrounds crisp. Models, outfits and artwork are not changed. **F9** switches it on and off so you can compare. Needs OpenGL in the original launcher's video settings. Adjust it with `CharacterShading` and `TextureSharpness`.
+- **HDR and ReShade.** Set `SpecialK=` to the path of Special K's `SKIF.exe` and the launcher starts it with the game, which gives HDR. Without Special K it can load ReShade itself (`ReShadeDll=`). **F11** switches ReShade's effects.
 - **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` when they have changed. Backups are never deleted.
 
 ### Using the panel

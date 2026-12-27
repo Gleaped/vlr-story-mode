@@ -8,6 +8,7 @@
 #include <shlobj.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <tlhelp32.h>
 #include <wchar.h>
 
 #define PATH_CAP 1024
@@ -222,10 +223,70 @@ static BOOL load_plugin(HANDLE process, const wchar_t *dll) {
     return module != 0;
 }
 
+// ReShade adds the picture effects. It reads its settings, preset and shaders from
+// our own ReShade folder, so nothing in the game's folder changes.
+static BOOL find_reshade(const wchar_t *own_dir, const wchar_t *own_ini, wchar_t *dll) {
+    wchar_t base[PATH_CAP], config[PATH_CAP];
+    if (!GetPrivateProfileIntW(L"Visuals", L"Effects", 1, own_ini)) return FALSE;
+    if (!join(base, own_dir, L"\\ReShade") || !join(config, base, L"\\ReShade.ini") || !is_file(config)) return FALSE;
+    GetPrivateProfileStringW(L"Visuals", L"ReShadeDll", L"", dll, PATH_CAP, own_ini);
+    if (!dll[0] && !join(dll, base, L"\\ReShade32.dll")) return FALSE;
+    if (!is_file(dll)) {
+        log_line(L"ReShade not found at %ls", dll);
+        return FALSE;
+    }
+    SetEnvironmentVariableW(L"RESHADE_BASE_PATH_OVERRIDE", base);
+    return TRUE;
+}
+
+static BOOL is_running(const wchar_t *exe_name) {
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return FALSE;
+    BOOL found = FALSE;
+    for (BOOL more = Process32FirstW(snap, &e); more && !found; more = Process32NextW(snap, &e))
+        found = !_wcsicmp(e.szExeFile, exe_name);
+    CloseHandle(snap);
+    return found;
+}
+
+// Special K gives the game HDR. Its service adds it to the game, and has to be
+// running before the game opens its window. "Temp" makes it stop again by itself.
+static BOOL start_special_k(const wchar_t *own_ini) {
+    static const wchar_t service[] = L"SKIFsvc32.exe";
+    wchar_t skif[PATH_CAP], dir[PATH_CAP], cmd[PATH_CAP * 2];
+    GetPrivateProfileStringW(L"Visuals", L"SpecialK", L"", skif, PATH_CAP, own_ini);
+    if (!skif[0]) return FALSE;
+    if (!is_file(skif)) {
+        log_line(L"Special K not found at %ls", skif);
+        return FALSE;
+    }
+    if (!is_running(service)) {
+        wcscpy(dir, skif);
+        strip_name(dir);
+        _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" Start Temp ServiceMode", skif);
+        cmd[PATH_CAP * 2 - 1] = 0;
+        STARTUPINFOW si = {.cb = sizeof si};
+        PROCESS_INFORMATION pi;
+        if (!CreateProcessW(skif, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
+            log_line(L"Special K did not start (error %lu)", GetLastError());
+            return FALSE;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        for (int i = 0; i < 80 && !is_running(service); i++) Sleep(100);
+        Sleep(500);
+    }
+    BOOL up = is_running(service);
+    log_line(up ? L"Special K is ready" : L"Special K's service did not appear");
+    return up;
+}
+
 // Runs a program and stays alive until it closes, so Steam keeps counting the
 // game as running. With `plugin`, also adds the in-game features.
 static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t *dir,
-                         const wchar_t *plugin, const wchar_t *own_ini, int slot, DWORD *code) {
+                         const wchar_t *plugin, const wchar_t *reshade, const wchar_t *own_ini,
+                         int slot, DWORD *code) {
     wchar_t cmd[PATH_CAP * 2];
     _snwprintf(cmd, PATH_CAP * 2, L"\"%ls\" %ls", exe, args);
     cmd[PATH_CAP * 2 - 1] = 0;
@@ -246,6 +307,7 @@ static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t 
             shared->magic = VLRSM_MAGIC;
             loaded = load_plugin(pi.hProcess, plugin);
         }
+        if (reshade) log_line(load_plugin(pi.hProcess, reshade) ? L"ReShade loaded" : L"ReShade NOT loaded");
         log_line(loaded ? L"Plugin loaded, save slot to open: %d" : L"Plugin NOT loaded; the game runs without it (slot %d)", slot);
         ResumeThread(pi.hThread);
         if (loaded) run_overlay(pi.hProcess, pi.dwProcessId, shared, own_ini);
@@ -304,7 +366,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     if (want_selector) {
         log_line(L"Shift held: opening the original selector");
         join(exe, game_dir, L"\\Launcher.exe");
-        return run_and_wait(exe, L"", game_dir, NULL, NULL, 0, &code) ? (int)code : 1;
+        return run_and_wait(exe, L"", game_dir, NULL, NULL, NULL, 0, &code) ? (int)code : 1;
     }
 
     // Without these the game would hand control back to Steam, which reopens the selector.
@@ -317,11 +379,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
 
     build_game_args(settings, own_ini, args, 512);
     join(exe, game_dir, L"\\ze2.exe");
-    wchar_t plugin[PATH_CAP];
+    wchar_t plugin[PATH_CAP], reshade[PATH_CAP];
     BOOL use_plugin = GetPrivateProfileIntW(L"Launcher", L"UsePlugin", 1, own_ini) &&
                       join(plugin, own_dir, L"\\VLRStoryMode.dll") && is_file(plugin);
+    // Special K brings ReShade along, so load it ourselves only without Special K.
+    BOOL effects = use_plugin && find_reshade(own_dir, own_ini, reshade);
+    if (start_special_k(own_ini)) effects = FALSE;
     int slot = GetPrivateProfileIntW(L"Launcher", L"LoadLatestSave", 1, own_ini) ? newest_slot(settings_dir) : 0;
-    if (!run_and_wait(exe, args, game_dir, use_plugin ? plugin : NULL, own_ini, slot, &code)) {
+    if (!run_and_wait(exe, args, game_dir, use_plugin ? plugin : NULL,
+                      effects ? reshade : NULL, own_ini, slot, &code)) {
         MessageBoxW(NULL, L"Virtue's Last Reward could not be started. Details are in "
                           L"%LOCALAPPDATA%\\VLRLauncher\\launcher.log.",
                     L"VLR Launcher", MB_ICONERROR);

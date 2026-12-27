@@ -10,6 +10,7 @@
 #include "pads.h"
 #include "shared.h"
 #include "story_lua.h"
+#include "visuals.h"
 
 typedef int (*loadbuffer_fn)(void *L, const char *buf, size_t size, const char *name);
 typedef int (*pcall_fn)(void *L, int nargs, int nresults, int errfunc);
@@ -210,8 +211,7 @@ static BOOL locate(uint8_t *text, size_t size, BOOL report) {
     return FALSE;
 }
 
-static DWORD WINAPI start(void *arg) {
-    (void)arg;
+static DWORD WINAPI start(void *self) {
     wchar_t name[64];
     _snwprintf(name, 64, VLRSM_MAP_NAME, GetCurrentProcessId());
     HANDLE map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
@@ -224,6 +224,7 @@ static DWORD WINAPI start(void *arg) {
         shared->status = ST_HOOK_FAILED;
         return 1;
     }
+    improve_visuals(self, log_line);
     watch_pads(shared, log_line);
 
     uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
@@ -271,7 +272,7 @@ BOOL WINAPI DllMain(HINSTANCE dll, DWORD reason, void *reserved) {
         DisableThreadLibraryCalls(dll);
         DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", log_path, MAX_PATH - 32);
         if (n && n < MAX_PATH - 32) wcscat(log_path, L"\\VLRLauncher\\plugin.log");
-        HANDLE t = CreateThread(NULL, 0, start, NULL, 0, NULL);
+        HANDLE t = CreateThread(NULL, 0, start, dll, 0, NULL);
         if (t) CloseHandle(t);
     }
     return TRUE;

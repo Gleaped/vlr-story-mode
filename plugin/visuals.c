@@ -1,0 +1,337 @@
+// Deeper shading on characters and sharper textures, in the game's OpenGL mode.
+//
+// The game draws every 3D model with one pair of shaders that only multiply the
+// texture by a painted-in vertex colour. The models do carry surface directions
+// (normals), so we add a few lines to those shaders as the game loads them and
+// light the characters per pixel. No model, texture or colour is replaced.
+//
+// If a folder named "shader-dump" exists next to the plugin, the original sources
+// are written there.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include "../third_party/minhook/include/MinHook.h"
+#include "visuals.h"
+
+typedef void (WINAPI *source_fn)(unsigned shader, int count, const char **text, const int *lengths);
+typedef void (WINAPI *attach_fn)(unsigned program, unsigned shader);
+typedef void (WINAPI *use_fn)(unsigned program);
+typedef int (WINAPI *location_fn)(unsigned program, const char *name);
+typedef void (WINAPI *uniform_fn)(int location, int count, const float *values);
+typedef void (WINAPI *info_fn)(unsigned shader, unsigned name, int *value);
+typedef void (WINAPI *text_fn)(unsigned shader, int size, int *length, char *text);
+
+static void (*say)(const char *fmt, ...);
+static char dump_dir[MAX_PATH], ini[MAX_PATH];
+static int dumped;
+// Each function exists twice, under its current name and its older ARB name.
+// The game uses the older ones.
+static source_fn real_source[2];
+static attach_fn real_attach[2];
+static use_fn real_use[2];
+static PROC (WINAPI *real_get_proc)(const char *name);
+// The game's programs for 3D models and for pictures, in the order they were made.
+static struct { unsigned shader, program; int location; } ours[2];
+static uniform_fn set_uniform;
+
+// Settings in the order the shader reads them; see SETTINGS_DECL.
+enum { TUNE = 16 };
+static const float DEFAULTS[TUNE] = {
+    1.00f, 0.60f, 0.25f, 0.18f,   // on, shadow depth, soft light wrap, rim light
+    0.12f, 20.0f, 0.35f, 1.00f,   // highlight, its tightness, texture relief, sharper textures
+    -0.45f, 0.60f, 0.66f, 1.00f,  // direction to the main light (view space), exposure
+    0.00f, 0.15f, 0.88f, 0.00f,   // debug view, shading on scenery, where highlights start to roll off
+};
+static float tune[TUNE];
+static BOOL enabled = TRUE;
+
+#define SETTINGS_DECL "\nuniform vec4 vlrTune[4];\n"
+
+static const char VERTEX_DECL[] = SETTINGS_DECL
+    "out vec3 vlrNormal;\nout vec3 vlrEye;\nflat out float vlrSkin;\n";
+static const char VERTEX_CODE[] =
+    "\n{\n"
+    " vec3 n = inVertexNormal.xyz;\n"
+    " if (uSkinMesh > 0) {\n"
+    "  ivec2 b = ivec2(inIndex.xy * 3.0);\n"
+    "  n = vec3(dot(n, mix(uMatrixPalette[b.y].xyz, uMatrixPalette[b.x].xyz, inWeight.x)),\n"
+    "           dot(n, mix(uMatrixPalette[b.y + 1].xyz, uMatrixPalette[b.x + 1].xyz, inWeight.x)),\n"
+    "           dot(n, mix(uMatrixPalette[b.y + 2].xyz, uMatrixPalette[b.x + 2].xyz, inWeight.x)));\n"
+    " } else n = (vec4(n, 0.0) * uWorldMatrix).xyz;\n"
+    " vlrNormal = (vec4(n, 0.0) * uMvpMatrix).xyz;\n"
+    " vlrEye = view.xyz;\n"
+    " vlrSkin = uSkinMesh > 0 ? 1.0 : 0.0;\n"
+    "}\n";
+
+// Catmull-Rom sampling: keeps edges crisp where a small texture is stretched over
+// many pixels. `extra` pushes the edges a little further; used for the painted backgrounds.
+#define TEXTURE_CODE \
+    "vec4 vlrTexture(sampler2D t, vec2 uv, float extra) {\n" \
+    " vec4 plain = texture2D(t, uv);\n" \
+    " vec2 size = vec2(textureSize(t, 0));\n" \
+    " vec2 rate = fwidth(uv) * size;\n" \
+    " float near = vlrTune[0].x * vlrTune[1].w * clamp(2.0 * (1.0 - max(rate.x, rate.y)), 0.0, 1.0);\n" \
+    " if (near <= 0.0) return plain;\n" \
+    " vec2 p = uv * size - 0.5, f = fract(p), c = floor(p) + 0.5;\n" \
+    " vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (1.5 * f - 2.5);\n" \
+    " vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (0.5 * f - 0.5), w12 = w1 + w2;\n" \
+    " vec2 a = (c - 1.0) / size, b = (c + w2 / w12) / size, d = (c + 2.0) / size;\n" \
+    " vec4 s = texture2D(t, vec2(b.x, a.y)) * (w12.x * w0.y) + texture2D(t, vec2(a.x, b.y)) * (w0.x * w12.y)\n" \
+    "        + texture2D(t, b) * (w12.x * w12.y) + texture2D(t, vec2(d.x, b.y)) * (w3.x * w12.y)\n" \
+    "        + texture2D(t, vec2(b.x, d.y)) * (w12.x * w3.y);\n" \
+    " s /= w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;\n" \
+    " return mix(plain, clamp(s + (s - plain) * extra, 0.0, 1.0), near);\n" \
+    "}\n"
+
+static const char FRAGMENT_DECL[] = SETTINGS_DECL
+    "in vec3 vlrNormal;\nin vec3 vlrEye;\nflat in float vlrSkin;\n"
+    TEXTURE_CODE
+    // How much a colour looks like skin: reddish, but neither grey nor strongly coloured.
+    "float vlrIsSkin(vec3 c) {\n"
+    " float most = max(c.r, 1e-3), sat = (c.r - c.b) / most;\n"
+    " return smoothstep(0.04, 0.12, sat) * (1.0 - smoothstep(0.55, 0.75, sat)) * smoothstep(0.0, 0.05, (c.r - c.g) / most);\n"
+    "}\n";
+
+// Menus and text are drawn from small textures, which stay as they are.
+static const char PICTURE_DECL[] = SETTINGS_DECL TEXTURE_CODE
+    "vec4 vlrPicture(sampler2D t, vec2 uv) {\n"
+    " ivec2 size = textureSize(t, 0);\n"
+    " return min(size.x, size.y) >= 512 ? vlrTexture(t, uv, 0.8) : texture2D(t, uv);\n"
+    "}\n";
+
+static const char FRAGMENT_CODE[] =
+    "\n{\n"
+    " float amount = vlrTune[0].x * mix(vlrTune[3].y, 1.0, vlrSkin);\n"
+    " if (amount > 0.0 && dot(vlrNormal, vlrNormal) > 1e-6) {\n"
+    "  vec3 N = normalize(vlrNormal), V = normalize(vlrEye);\n"
+    "  if (dot(N, V) < 0.0) N = -N;\n"
+    "  vec3 base = outColor.rgb;\n"
+    // Let the painted texture catch the light a little, as if it had relief.
+    "  float h = dot(textureColor.rgb, vec3(0.3, 0.59, 0.11)) * vlrTune[1].z;\n"
+    "  vec3 dx = dFdx(-vlrEye), dy = dFdy(-vlrEye);\n"
+    "  vec3 r1 = cross(dy, N), r2 = cross(N, dx);\n"
+    "  float det = dot(dx, r1);\n"
+    "  vec3 g = sign(det) * (clamp(dFdx(h), -0.1, 0.1) * r1 + clamp(dFdy(h), -0.1, 0.1) * r2);\n"
+    "  float px = length(dx) + length(dy);\n"
+    "  vec3 B = normalize(abs(det) * N - g * px * 1.5 + N * 1e-9);\n"
+    "  vec3 L = normalize(vlrTune[2].xyz);\n"
+    "  float wrap = vlrTune[0].z;\n"
+    "  float key = clamp((dot(B, L) + wrap) / (1.0 + wrap), 0.0, 1.0);\n"
+    "  float sky = 0.5 + 0.5 * B.y;\n"
+    // Mostly takes light away from what turns from the lamp; the painted colours are
+    // already bright, so adding much would wash them out.
+    "  float light = (1.0 + vlrTune[0].y * 1.2 * (0.75 * key + 0.25 * sky - 0.8)) * vlrTune[2].w;\n"
+    // Shadows lean very slightly cool and lights warm, which reads as depth. Skin is the
+    // exception: a neutral shadow turns it grey, so it gets a lighter, warm one instead.
+    "  float skin = vlrIsSkin(base);\n"
+    // The highlights painted on cheeks and noses are white: they count as skin if skin surrounds them.
+    "  float white = smoothstep(0.55, 0.75, min(base.r, min(base.g, base.b))) * vlrSkin;\n"
+    "  if (white > 0.0 && skin < 1.0) {\n"
+    "   float around = 0.0;\n"
+    "   for (int i = 0; i < 8; i++) {\n"
+    "    float turn = float(i) * 0.7854;\n"
+    "    around += vlrIsSkin(textureLod(uTextureUnit, varTexCoord0.xy + 0.05 * vec2(cos(turn), sin(turn)), 0.0).rgb * varVertexColor.rgb);\n"
+    "   }\n"
+    "   skin = max(skin, white * smoothstep(3.0, 6.0, around));\n"
+    "  }\n"
+    "  skin *= vlrSkin;\n"
+    "  float shade = clamp(1.0 - light, 0.0, 1.0);\n"
+    "  light += shade * 0.4 * skin;\n"
+    "  vec3 tint = mix(vec3(0.96, 0.98, 1.05), vec3(1.02, 1.0, 0.98), max(key, skin));\n"
+    "  tint *= mix(vec3(1.0), vec3(1.12, 0.92, 0.84), skin * clamp(shade * 2.0, 0.0, 1.0));\n"
+    "  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);\n"
+    "  float rim = fres * smoothstep(-0.3, 0.9, N.y) * vlrTune[0].w;\n"
+    "  float spec = pow(max(dot(B, normalize(L + V)), 0.0), vlrTune[1].y) * vlrTune[1].x * key;\n"
+    "  vec3 lit = base * light * tint;\n"
+    "  lit += (rim + spec) * mix(vec3(dot(base, vec3(0.3, 0.59, 0.11))), base, 0.5);\n"
+    // Roll off softly instead of clipping, and keep the hue while doing so.
+    "  float top = max(lit.r, max(lit.g, max(lit.b, 1e-4))), knee = vlrTune[3].z;\n"
+    "  if (top > knee) lit *= (knee + (1.0 - knee) * (1.0 - exp((knee - top) / (1.0 - knee)))) / top;\n"
+    "  outColor.rgb = clamp(mix(outColor.rgb, lit, amount), 0.0, 1.0);\n"
+    "  if (vlrTune[3].x > 0.5) outColor.rgb = vlrTune[3].x > 1.5 ? vec3(vlrSkin, light * 0.5, rim) : N * 0.5 + 0.5;\n"
+    " }\n"
+    "}\n";
+
+static void dump(const char *text) {
+    if (!dump_dir[0]) return;
+    char path[MAX_PATH + 32];
+    snprintf(path, sizeof path, "%s\\%02d.txt", dump_dir, ++dumped);
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fputs(text, f);
+    fclose(f);
+}
+
+// Adds `decl` after the #version line and `code` at the end of main().
+static char *extend(const char *text, const char *decl, const char *code) {
+    const char *version = strstr(text, "#version"), *line = version ? strchr(version, '\n') : NULL;
+    const char *end = strrchr(text, '}');
+    if (!line || !end || end < line) return NULL;
+    char *out = malloc(strlen(text) + strlen(decl) + strlen(code) + 1);
+    if (!out) return NULL;
+    size_t a = line + 1 - text, b = end - text, n = 0;
+    memcpy(out, text, a); n = a;
+    n += sprintf(out + n, "%s", decl);
+    memcpy(out + n, text + a, b - a); n += b - a;
+    n += sprintf(out + n, "%s%s", code, end);
+    return out;
+}
+
+static char *improve(const char *text, BOOL *fragment) {
+    if (strstr(text, "uMatrixPalette[60]") && strstr(text, "inVertexNormal") && strstr(text, "OutputView"))
+        return extend(text, VERTEX_DECL, VERTEX_CODE);
+    static const char sample[] = "texture2D(uTextureUnit, varTexCoord0.xy)";
+    const char *at = strstr(text, sample);
+    BOOL flat = strstr(text, "uRatio") != NULL;  // The shader for 2D pictures, menus and text.
+    if (!at || (!flat && !strstr(text, "ivec4 uUseTexture"))) return NULL;
+    const char *ours = flat ? "vlrPicture(uTextureUnit, varTexCoord0.xy)" : "vlrTexture(uTextureUnit, varTexCoord0.xy, 0.0)";
+    char *swapped = malloc(strlen(text) + strlen(ours) + 1);
+    if (!swapped) return NULL;
+    sprintf(swapped, "%.*s%s%s", (int)(at - text), text, ours, at + sizeof sample - 1);
+    char *out = flat ? extend(swapped, PICTURE_DECL, "") : extend(swapped, FRAGMENT_DECL, FRAGMENT_CODE);
+    free(swapped);
+    *fragment = TRUE;
+    return out;
+}
+
+static void source_common(source_fn real_source, unsigned shader, int count, const char **text, const int *lengths) {
+    size_t size = 1;
+    for (int i = 0; i < count; i++) size += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(text[i]);
+    char *whole = malloc(size), *better = NULL;
+    BOOL fragment = FALSE;
+    if (whole) {
+        size_t n = 0;
+        for (int i = 0; i < count; i++) {
+            size_t part = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(text[i]);
+            memcpy(whole + n, text[i], part);
+            n += part;
+        }
+        whole[n] = 0;
+        if (strstr(whole, "dmp_")) dump(whole);
+        better = improve(whole, &fragment);
+    }
+    if (better) {
+        const char *one = better;
+        real_source(shader, 1, &one, NULL);
+        // If a driver refuses our version, the game gets its own back.
+        void (WINAPI *compile)(unsigned) = (void *)real_get_proc("glCompileShader");
+        info_fn get = (info_fn)(void *)real_get_proc("glGetShaderiv");
+        text_fn log = (text_fn)(void *)real_get_proc("glGetShaderInfoLog");
+        int ok = 0;
+        if (compile && get) { compile(shader); get(shader, 0x8B81, &ok); }
+        char why[1024] = "";
+        if (!ok && log) log(shader, sizeof why, NULL, why);
+        say("shader %u (%s): %s %s", shader, fragment ? "pixels" : "shapes", ok ? "improved" : "refused", why);
+        for (int i = 0; ok && fragment && i < 2; i++)
+            if (!ours[i].shader) { ours[i].shader = shader; break; }
+        if (!ok) real_source(shader, count, text, lengths);
+    } else real_source(shader, count, text, lengths);
+    free(better);
+    free(whole);
+}
+
+static void attach_common(attach_fn real_attach, unsigned program, unsigned shader) {
+    real_attach(program, shader);
+    for (int i = 0; i < 2; i++)
+        if (shader && shader == ours[i].shader) { ours[i].program = program; ours[i].location = -2; }
+}
+
+static void read_settings(void) {
+    static FILETIME seen;
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(ini, GetFileExInfoStandard, &a) || !CompareFileTime(&a.ftLastWriteTime, &seen)) return;
+    seen = a.ftLastWriteTime;
+    memcpy(tune, DEFAULTS, sizeof tune);
+    char text[256];
+    // For trying out values while the game runs: replaces the built-in ones.
+    GetPrivateProfileStringA("Visuals", "Tune", "", text, sizeof text, ini);
+    char *p = text;
+    for (int i = 0; i < TUNE && *p; i++) {
+        char *next;
+        float v = strtof(p, &next);
+        if (next == p) break;
+        tune[i] = v;
+        for (p = next; *p == ',' || *p == ' '; p++) {}
+    }
+    float depth = GetPrivateProfileIntA("Visuals", "CharacterShading", 100, ini) / 100.0f;
+    tune[1] *= depth; tune[3] *= depth; tune[4] *= depth; tune[6] *= depth;
+    tune[11] = 1 + (tune[11] - 1) * (depth < 1 ? depth : 1);
+    tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
+}
+
+static void use_common(use_fn real_use, unsigned program) {
+    static DWORD last;
+    static BOOL held;
+    real_use(program);
+    int i = 0;
+    while (i < 2 && (!program || program != ours[i].program)) i++;
+    if (i == 2) return;
+    DWORD now = GetTickCount();
+    if (now - last >= 50) {
+        last = now;
+        read_settings();
+        BOOL down = GetAsyncKeyState(VK_F9) < 0;
+        if (down && !held) enabled = !enabled;
+        held = down;
+    }
+    if (ours[i].location == -2) {
+        location_fn find = (location_fn)(void *)real_get_proc("glGetUniformLocation");
+        set_uniform = (uniform_fn)(void *)real_get_proc("glUniform4fv");
+        ours[i].location = find ? find(program, "vlrTune") : -1;
+        say("program %u: settings at %d", program, ours[i].location);
+    }
+    if (!set_uniform || ours[i].location < 0) return;
+    // Every time, because linking the program again would clear them.
+    float values[TUNE];
+    memcpy(values, tune, sizeof values);
+    if (!enabled) values[0] = 0;
+    set_uniform(ours[i].location, 4, values);
+}
+
+static void WINAPI source_0(unsigned s, int n, const char **t, const int *l) { source_common(real_source[0], s, n, t, l); }
+static void WINAPI source_1(unsigned s, int n, const char **t, const int *l) { source_common(real_source[1], s, n, t, l); }
+static void WINAPI attach_0(unsigned p, unsigned s) { attach_common(real_attach[0], p, s); }
+static void WINAPI attach_1(unsigned p, unsigned s) { attach_common(real_attach[1], p, s); }
+static void WINAPI use_0(unsigned p) { use_common(real_use[0], p); }
+static void WINAPI use_1(unsigned p) { use_common(real_use[1], p); }
+
+static PROC WINAPI get_proc_hook(const char *name) {
+    PROC p = real_get_proc(name);
+    if (!p || (ULONG_PTR)name < 0x10000) return p;
+    static const struct { const char *name; void *ours, **real; } wanted[] = {
+        {"glShaderSource", (void *)source_0, (void **)&real_source[0]},
+        {"glShaderSourceARB", (void *)source_1, (void **)&real_source[1]},
+        {"glAttachShader", (void *)attach_0, (void **)&real_attach[0]},
+        {"glAttachObjectARB", (void *)attach_1, (void **)&real_attach[1]},
+        {"glUseProgram", (void *)use_0, (void **)&real_use[0]},
+        {"glUseProgramObjectARB", (void *)use_1, (void **)&real_use[1]},
+    };
+    for (size_t i = 0; i < sizeof wanted / sizeof *wanted; i++)
+        if (!strcmp(name, wanted[i].name)) {
+            // Handing out our own function rather than patching the driver's: NVIDIA's
+            // rewrites its entry points while running, which undoes a patch.
+            *wanted[i].real = (void *)p;
+            return (PROC)wanted[i].ours;
+        }
+    return p;
+}
+
+void improve_visuals(HMODULE self, void (*log)(const char *fmt, ...)) {
+    say = log;
+    char dir[MAX_PATH - 32];
+    GetModuleFileNameA(self, dir, sizeof dir);
+    char *slash = strrchr(dir, '\\');
+    if (!slash) return;
+    slash[1] = 0;
+    snprintf(ini, sizeof ini, "%sVLRLauncher.ini", dir);
+    snprintf(dump_dir, sizeof dump_dir, "%sshader-dump", dir);
+    DWORD a = GetFileAttributesA(dump_dir);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) dump_dir[0] = 0;
+    if (!GetPrivateProfileIntA("Visuals", "ImproveShaders", 1, ini)) return;
+    read_settings();
+    void *target = (void *)GetProcAddress(LoadLibraryA("opengl32.dll"), "wglGetProcAddress");
+    MH_STATUS s = target ? MH_CreateHook(target, (void *)get_proc_hook, (void **)&real_get_proc) : MH_ERROR_FUNCTION_NOT_FOUND;
+    if (s == MH_OK) s = MH_EnableHook(target);
+    log("visuals: %s", MH_StatusToString(s));
+}
