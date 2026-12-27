@@ -1,5 +1,5 @@
 // Copies the game's Lua scripts out of ze2_data_en_us.bin: zip archives are saved
-// whole, scripts inside PACK archives go into room_scripts.tar, and inventory.txt
+// whole, loose scripts and those in PACK archives go into room_scripts.tar, and inventory.txt
 // lists every file.
 // Usage: extract_scripts <ze2_data_en_us.bin> <existing output folder>
 // Opens the game data read-only. Development aid: the output is game content,
@@ -170,9 +170,9 @@ int main(int argc, char **argv) {
         uint8_t magic[4];
         if (size < 4 || _fseeki64(in, (int64_t)(data + offset), SEEK_SET) || fread(magic, 1, 4, in) != 4) continue;
         decrypt(magic, 4, key, 0);
-        int pack = !memcmp(magic, "PACK", 4), zip = !memcmp(magic, "PK\3\4", 4);
+        int pack = !memcmp(magic, "PACK", 4), zip = !memcmp(magic, "PK\3\4", 4), lua = !memcmp(magic, "\x1bLua", 4);
         fprintf(inventory, "%u\t%llu\t%02x%02x%02x%02x\n", i, (unsigned long long)size, magic[0], magic[1], magic[2], magic[3]);
-        if (!(pack && size <= MAX_PACK) && !(zip && size <= MAX_SCRIPT_ZIP)) continue;
+        if (!(pack && size <= MAX_PACK) && !((zip || lua) && size <= MAX_SCRIPT_ZIP)) continue;
 
         uint8_t *buf = malloc((size_t)size);
         if (!buf) { bad_entries++; continue; }
@@ -183,6 +183,10 @@ int main(int argc, char **argv) {
             char name[16];
             snprintf(name, sizeof name, "%u", i);
             if (!read_pack(buf, (size_t)size, name, 0)) return fail("cannot write output");
+        } else if (lua) {
+            char name[16];
+            snprintf(name, sizeof name, "%u.lua", i);
+            if (!add_to_tar(name, buf, (size_t)size)) return fail("cannot write output");
         } else if (contains(buf, (size_t)size, ".lua")) {
             char path[1024];
             snprintf(path, sizeof path, "%s\\scripts_%u.zip", argv[2], i);
@@ -195,7 +199,7 @@ int main(int argc, char **argv) {
     }
     static const uint8_t end[1024];
     if (fwrite(end, 1, sizeof end, tar) != sizeof end || fclose(tar) || fclose(inventory)) return fail("cannot write output");
-    printf("%u files checked, %d script archives and %d packed scripts copied, %d damaged entries\n",
+    printf("%u files checked, %d script archives and %d other scripts copied, %d damaged entries\n",
            count, found, packed_scripts, bad_entries);
     return found || packed_scripts ? 0 : fail("no script archive found");
 }
