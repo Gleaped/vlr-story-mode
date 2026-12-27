@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher is built and passes a stand-in test under Wine. It has not been confirmed with the real game yet. The puzzle guide and visual upgrades are planned.
+**Status:** the launcher works with the Steam version. The puzzle guide and visual upgrades are in progress.
 
 ## Launcher
 
