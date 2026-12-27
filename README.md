@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming, most puzzles, larger backgrounds, map skipping, automatic fast-forward and restoring saves have only been tested in a stand-in game.
+**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming, most puzzles, larger backgrounds, the lip fix, map skipping, automatic fast-forward and restoring saves have only been tested in a stand-in game.
 
 ## Setup
 
