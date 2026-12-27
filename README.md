@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming, most puzzles, the lip fix, map skipping, automatic fast-forward and restoring saves have only been tested in a stand-in game.
+**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. So have the character shading, sharper textures and HDR through Special K, in story scenes. Controllers, streaming, most puzzles, larger backgrounds, map skipping, automatic fast-forward and restoring saves have only been tested in a stand-in game.
 
 ## Setup
 
@@ -25,6 +25,7 @@ No game files are replaced. The launcher loads the plugin into the running game.
 - **One-button solve.** With a puzzle open on screen, the panel offers **Solve this puzzle**. Puzzles with two answers let you pick the exit or the file. It solves only the open puzzle: you still find and use items yourself, and votes and story choices are never touched.
 - **Text speed.** A slider in the panel, from 10% to 1000% of the game's speed, or instant.
 - **Better picture.** Lights the characters per pixel from their real shape, with warm shadows on skin, and keeps textures and painted backgrounds crisp. Models, outfits and artwork are not changed. **F9** or the panel switches it on and off so you can compare. Needs OpenGL in the original launcher's video settings. Shading and sharpness can be adjusted in the panel.
+- **Larger backgrounds, made by you.** If a `Textures` folder with packs sits next to the plugin, the painted backgrounds are replaced by copies at twice the size. `tools/upscale.py` makes them from your own game and explains how. Each one must shrink back to exactly the original, or it is left out. None are included here, because they are the game's artwork.
 - **HDR and ReShade.** Set `SpecialK=` to the path of Special K's `SKIF.exe` and the launcher starts it with the game, which gives HDR. Without Special K it can load ReShade itself (`ReShadeDll=`). **F11** switches ReShade's effects.
 - **Save backups.** Copies your VLR saves to `%LOCALAPPDATA%\VLRLauncher\save-backups` at launch and when you quit, if they have changed. Backups are never deleted. Pick one under **Restore a save backup** in the panel and it is put back at the next launch, after backing up the current saves.
 - **Less waiting.** Map walks are cut to a glimpse of where you are going (`SkipMapWalks`). **Fast-forward seen scenes** starts the game's own fast-forward by itself wherever the game allows it; it is off until you turn it on.

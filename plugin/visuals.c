@@ -12,6 +12,7 @@
 #include <string.h>
 #include <windows.h>
 #include "../third_party/minhook/include/MinHook.h"
+#include "textures.h"
 #include "visuals.h"
 
 typedef void (WINAPI *source_fn)(unsigned shader, int count, const char **text, const int *lengths);
@@ -370,6 +371,7 @@ void improve_visuals(HMODULE self, void (*log)(const char *fmt, ...)) {
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) dump_dir[0] = 0;
     memcpy(tune, DEFAULTS, sizeof tune);
     read_settings();
+    load_textures(self, log);
     void *target = (void *)GetProcAddress(LoadLibraryA("opengl32.dll"), "wglGetProcAddress");
     MH_STATUS s = target ? MH_CreateHook(target, (void *)get_proc_hook, (void **)&real_get_proc) : MH_ERROR_FUNCTION_NOT_FOUND;
     if (s == MH_OK) s = MH_EnableHook(target);

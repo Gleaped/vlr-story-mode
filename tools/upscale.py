@@ -7,6 +7,11 @@ gives the original back, pixel for pixel, so colours, shapes and lettering can't
 drift. Pictures where the model still strays too far from a plain enlargement are
 not written. Everything is listed in report.csv in the output folder.
 
+The results are also collected in .pack files. Copy those to a folder named Textures
+next to VLRStoryMode.dll and the game shows them instead of the originals. The originals
+come from the game itself: with a folder named texture-dump there, every background
+you see is saved to it. Pictures made earlier are kept, so the script can be run again.
+
 The model comes from https://github.com/xinntao/Real-ESRGAN/releases. Needs numpy,
 pillow, onnx and onnxruntime (onnxruntime-directml uses the graphics card on Windows).
 """
@@ -14,6 +19,7 @@ import collections
 import csv
 import pathlib
 import pickle
+import struct
 import sys
 import zipfile
 
@@ -25,6 +31,7 @@ from PIL import Image
 
 TILE, BORDER = 256, 16
 MAX_ERROR = 1     # Largest allowed difference, of 255, after shrinking back.
+PACK_SIZE = 24 << 20
 MAX_STRAY = 12.0  # Average difference from a plain enlargement in the worst 64x64 area.
 
 
@@ -131,22 +138,59 @@ def upscale(session, picture):
     return Image.fromarray(big), float(error), float(stray)
 
 
+def checksum(picture):
+    """What the plugin recognises the original by: 64-bit FNV-1a of blue, green, red, alpha."""
+    value = 0xCBF29CE484222325
+    for byte in picture.convert("RGBA").tobytes("raw", "BGRA"):
+        value = (value ^ byte) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return value
+
+
+def write_packs(target, made):
+    """Packs hold "VLRT", the number of pictures, each one's checksum, position and size, then the PNG files."""
+    groups, size = [], PACK_SIZE
+    for item in made:
+        length = item[1].stat().st_size
+        if size + length > PACK_SIZE:
+            groups.append([])
+            size = 0
+        groups[-1].append(item)
+        size += length
+    for old in target.glob("backgrounds-*.pack"):
+        old.unlink()
+    for number, group in enumerate(groups, 1):
+        files = [path.read_bytes() for _, path in group]
+        position, table = 8 + 16 * len(group), b""
+        for (value, _), data in zip(group, files):
+            table += struct.pack("<QII", value, position, len(data))
+            position += len(data)
+        (target / f"backgrounds-{number:03}.pack").write_bytes(b"VLRT" + struct.pack("<I", len(group)) + table + b"".join(files))
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
     session = build_model(read_weights(sys.argv[1]))
     source, target = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
     target.mkdir(parents=True, exist_ok=True)
-    with open(target / "report.csv", "w", newline="") as report:
+    made = []
+    with open(target / "report.csv", "a", newline="") as report:
         rows = csv.writer(report)
-        rows.writerow(["picture", "error", "stray", "kept"])
-        for path in sorted(p for p in source.iterdir() if p.suffix.lower() in (".png", ".dds")):
-            big, error, stray = upscale(session, Image.open(path))
+        if not report.tell():
+            rows.writerow(["picture", "error", "stray", "kept"])
+        for path in sorted(p for p in source.iterdir() if p.suffix.lower() in (".png", ".dds", ".bmp")):
+            picture, result = Image.open(path), target / (path.stem + ".png")
+            if result.exists():
+                made.append((checksum(picture), result))
+                continue
+            big, error, stray = upscale(session, picture)
             kept = error <= MAX_ERROR and stray <= MAX_STRAY
             if kept:
-                big.save(target / (path.stem + ".png"))
+                big.save(result)
+                made.append((checksum(picture), result))
             rows.writerow([path.name, f"{error:.0f}", f"{stray:.2f}", "yes" if kept else "no"])
             print(path.name, f"error {error:.0f}, stray {stray:.2f},", "kept" if kept else "left out", flush=True)
+    write_packs(target, made)
 
 
 if __name__ == "__main__":
