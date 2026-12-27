@@ -8,7 +8,6 @@
 #include <gdiplus.h>
 #include <string>
 #include <vector>
-#include <windowsx.h>
 #include <xinput.h>
 
 using namespace Gdiplus;
@@ -538,6 +537,7 @@ bool find_area(RECT *out) {
 }
 
 void render() {
+    if (IsIconic(g->wnd)) ShowWindow(g->wnd, SW_SHOWNOACTIVATE);  // "Show desktop" minimizes it.
     int full = g->area.right - g->area.left, h = g->area.bottom - g->area.top;
     if (h < 100) return;
     float size = g->text_size / 100.f, w100 = std::max(320.f, full * 0.26f);
@@ -575,28 +575,9 @@ void render() {
 }
 
 LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
-    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     switch (m) {
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;  // Keep the game focused.
-    case WM_LBUTTONDOWN:
-        if (g->slider.Contains((REAL)x, (REAL)y)) { g->dragging = true; SetCapture(w); slide_to(x); }
-        else for (auto &item : g->items) {
-            if (item.id == ITEM_SPEED || !item.box.Contains((REAL)x, (REAL)y)) continue;
-            activate(item.id);
-            break;  // The list may have changed.
-        }
-        return 0;
-    case WM_MOUSEMOVE:
-        if (g->dragging) slide_to(x);
-        return 0;
-    case WM_MOUSEWHEEL:
-        g->scroll -= GET_WHEEL_DELTA_WPARAM(wp) * g->scale;
-        g->dirty = true;
-        return 0;
-    case WM_LBUTTONUP:
-        if (g->dragging) { g->dragging = false; ReleaseCapture(); }
-        return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
 }
@@ -632,6 +613,32 @@ Pad read_pads(DWORD now) {
     return all;
 }
 
+// Read directly, because the game keeps hold of the mouse and gets its messages.
+void poll_mouse() {
+    static bool was_down = false;
+    LONG wheel = InterlockedExchange(&g->shared->wheel, 0);
+    if (wheel) {
+        g->scroll -= wheel * g->scale;
+        g->dirty = g->free_scroll = true;
+    }
+    SHORT state = GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON);
+    bool held = state & 0x8000, pressed = (held || (state & 1)) && !was_down;  // Bit 0: a click since we last asked.
+    was_down = held;
+    if (!held) g->dragging = false;
+    RECT rc;
+    POINT at;
+    if (!g->open || !GetWindowRect(g->wnd, &rc) || !GetCursorPos(&at)) return;
+    REAL x = (REAL)(at.x - rc.left), y = (REAL)(at.y - rc.top);
+    if (g->dragging) { slide_to((int)x); return; }
+    if (!pressed || !PtInRect(&rc, at)) return;
+    if (g->slider.Contains(x, y)) { g->dragging = held; slide_to((int)x); return; }
+    for (auto &item : g->items) {
+        if (item.id == ITEM_SPEED || !item.box.Contains(x, y)) continue;
+        activate(item.id);
+        break;  // The list may have changed.
+    }
+}
+
 enum { GO_UP = 1, GO_DOWN = 2, GO_LEFT = 4, GO_RIGHT = 8, GO_SELECT = 16, GO_BACK = 32 };
 
 // The combination: held it opens the panel, tapped it closes or returns to it.
@@ -658,6 +665,7 @@ void poll_input() {
     GetWindowThreadProcessId(GetForegroundWindow(), &pid);
     if (pid != g->pid) { poll_combo(false, false, now); return; }
 
+    poll_mouse();
     Pad pad = read_pads(now);
     bool keys = g->key_count > 0;
     for (int i = 0; i < g->key_count; i++) keys = keys && down(g->keys[i]);
@@ -709,6 +717,14 @@ void poll_input() {
     if (fresh & GO_BACK) set_controller(false);
 }
 
+// Tells the plugin which part of the screen the panel covers.
+void share_panel(bool showing) {
+    RECT rc = {};
+    if (showing) GetWindowRect(g->wnd, &rc);
+    g->shared->panel.left = rc.left; g->shared->panel.top = rc.top;
+    g->shared->panel.right = rc.right; g->shared->panel.bottom = rc.bottom;
+}
+
 void read_state() {
     char copy[sizeof g->shared->state];
     LONG seq = g->shared->seq;
@@ -738,6 +754,7 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
     o.text_size = std::min(200, std::max(80, (int)GetPrivateProfileIntW(L"Guide", L"TextSize", 100, ini)));
     o.autoload = GetPrivateProfileIntW(L"Launcher", L"LoadLatestSave", 1, ini) != 0;
     read_hotkeys();
+    for (int i = 0; i < o.key_count; i++) shared->keys[i] = o.keys[i];
 
     ULONG_PTR token;
     GdiplusStartupInput start;
@@ -760,7 +777,7 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
         read_state();
         poll_input();
         DWORD now = GetTickCount();
-        if (!o.open) { shared->panel_in_use = 0; continue; }
+        if (!o.open) { shared->panel_in_use = 0; share_panel(false); continue; }
         DWORD pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         bool hide = pid != o.pid && pid != GetCurrentProcessId();
@@ -772,6 +789,7 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
         RECT area;
         if (find_area(&area) && !EqualRect(&area, &o.area)) { o.area = area; o.dirty = true; }
         if (o.dirty && !hidden) { o.dirty = false; render(); }
+        share_panel(!hidden);
     }
     ini_save(L"Text", L"SpeedPercent", o.speed);
     DestroyWindow(o.wnd);

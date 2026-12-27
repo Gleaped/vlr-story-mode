@@ -14,6 +14,14 @@ local function set_delay(ms)
   end
 end
 
+-- Puts our function in place of one of the game's. Saves store the game's
+-- functions by name, through `perms`; ours must be stored under the same name.
+local function replace(box, key, ours)
+  local names = global("perms")
+  if names ~= nil then names[ours] = names[box[key]] end
+  box[key] = ours
+end
+
 -- Uses the game's own load screen: picks the slot and answers "yes".
 local function load_slot(slot)
   local save = global("save")
@@ -100,18 +108,18 @@ if mod == nil then
 
   -- The game resets the text speed every time this runs.
   local set_skip_mode = novel.setSkipMode
-  novel.setSkipMode = function(mode)
+  replace(novel, "setSkipMode", function(mode)
     set_skip_mode(mode)
     set_delay(mod.delay)
-  end
+  end)
 
   local title = start.title
-  start.title = function(kind)
+  replace(start, "title", function(kind)
     local slot = mod.slot
     mod.slot = 0
     if kind == 0 and slot > 0 then load_slot(slot) end
     return title(kind)
-  end
+  end)
   return "installed"
 end
 

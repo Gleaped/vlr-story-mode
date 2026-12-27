@@ -2,7 +2,7 @@
 
 Tools for playing *Zero Escape: Virtue's Last Reward* (Steam, The Nonary Games) without distractions.
 
-**Status:** the launcher works with the Steam version. The guide panel, one-button puzzle solve, latest-save option and text speed slider work in a stand-in game but still need confirming in the real one. Visual upgrades are planned.
+**Status:** the launcher, latest-save option, text speed slider, guide panel and one-button puzzle solve have been tried in the Steam version with keyboard and mouse. Controllers, streaming and most puzzles have only been tested in a stand-in game. Visual upgrades are planned.
 
 ## Setup
 

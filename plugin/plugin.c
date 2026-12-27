@@ -66,6 +66,95 @@ static void tick(void *L) {
     }
 }
 
+static WNDPROC game_proc;
+
+static BOOL over_panel(void) {
+    RECT r = {shared->panel.left, shared->panel.top, shared->panel.right, shared->panel.bottom};
+    POINT at;
+    return GetCursorPos(&at) && PtInRect(&r, at);
+}
+
+// The guide's own key, while the rest of its combination is down.
+static BOOL guide_key(WPARAM key) {
+    int last = 0;
+    while (last < 3 && shared->keys[last + 1]) last++;
+    if (!last || key != (WPARAM)shared->keys[last]) return FALSE;
+    for (int i = 0; i < last; i++) if (GetKeyState(shared->keys[i]) >= 0) return FALSE;
+    return TRUE;
+}
+
+enum { CTRL_TIMER = 0x564C };
+static enum { CTRL_IDLE, CTRL_WAITING, CTRL_OURS, CTRL_PASSED } ctrl;
+
+// Ctrl alone switches the game's automatic reading, so it is held back until we
+// know whether it belongs to one of our shortcuts. TRUE if the game mustn't see it.
+static BOOL hold_back_ctrl(HWND w, UINT m, LPARAM lp) {
+    if (m == WM_KEYDOWN) {
+        if (ctrl == CTRL_IDLE) {
+            ctrl = shared->panel.right > shared->panel.left ? CTRL_OURS : CTRL_WAITING;
+            if (ctrl == CTRL_WAITING) SetTimer(w, CTRL_TIMER, 400, NULL);
+        }
+        return ctrl != CTRL_PASSED;
+    }
+    BOOL tapped = ctrl == CTRL_WAITING, passed = ctrl == CTRL_PASSED;
+    KillTimer(w, CTRL_TIMER);
+    ctrl = CTRL_IDLE;
+    if (tapped) {  // Long enough for the game to notice.
+        CallWindowProcA(game_proc, w, WM_KEYDOWN, VK_CONTROL, lp & 0x1FFFFFF);
+        SetTimer(w, CTRL_TIMER + 1, 60, NULL);
+    }
+    return !passed;
+}
+
+// Keeps what is meant for the panel away from the game. The game takes hold of
+// the mouse, so the panel's own window can't be relied on to get the clicks.
+static LRESULT CALLBACK window_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
+    switch (m) {
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK:
+        if (over_panel()) return 0;
+        break;
+    case WM_MOUSEWHEEL:
+        if (!over_panel()) break;
+        InterlockedExchangeAdd(&shared->wheel, GET_WHEEL_DELTA_WPARAM(wp));
+        return 0;
+    case WM_TIMER:
+        if (wp == CTRL_TIMER || wp == CTRL_TIMER + 1) {
+            KillTimer(w, wp);
+            if (wp == CTRL_TIMER + 1) CallWindowProcA(game_proc, w, WM_KEYUP, VK_CONTROL, 0xC01D0001);
+            else if (ctrl == CTRL_WAITING) {
+                ctrl = CTRL_PASSED;
+                CallWindowProcA(game_proc, w, WM_KEYDOWN, VK_CONTROL, 0x001D0001);
+            }
+            return 0;
+        }
+        break;
+    case WM_KEYUP:
+        if (wp == VK_CONTROL && hold_back_ctrl(w, m, lp)) return 0;
+        break;
+    case WM_KEYDOWN:
+        if (wp == VK_CONTROL && hold_back_ctrl(w, m, lp)) return 0;
+        if (guide_key(wp)) {
+            if (ctrl == CTRL_WAITING) ctrl = CTRL_OURS;
+            return 0;
+        }
+        if (shared->panel.right > shared->panel.left && GetKeyState(VK_CONTROL) < 0 &&
+            (wp == VK_RETURN || (wp >= VK_LEFT && wp <= VK_DOWN))) return 0;
+        break;
+    }
+    return CallWindowProcA(game_proc, w, m, wp, lp);
+}
+
+static BOOL CALLBACK find_window(HWND w, LPARAM found) {
+    DWORD pid;
+    char cls[64];
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(w)) return TRUE;
+    GetClassNameA(w, cls, sizeof cls);
+    if (strcmp(cls, "CIrrDeviceWin32")) return TRUE;
+    *(HWND *)found = w;
+    return FALSE;
+}
+
 static int pcall_hook(void *L, int nargs, int nresults, int errfunc) {
     depth++;
     int result = real_pcall(L, nargs, nresults, errfunc);
@@ -143,21 +232,36 @@ static DWORD WINAPI start(void *arg) {
     uint8_t *text = base + sec->VirtualAddress;
     size_t size = sec->Misc.VirtualSize;
 
-    // The game prepares its own code first, so keep looking until it is there.
+    // The game unpacks its own code first, and its pages can't be run meanwhile.
+    // Hooking at that moment fails, so wait for both and keep trying.
     BOOL found = FALSE;
-    for (int i = 0; i < 600 && !(found = locate(text, size, i == 599)); i++) Sleep(50);
-    if (!found) {
-        shared->status = ST_NO_PATTERN;
-        return 1;
+    MH_STATUS hooked = MH_UNKNOWN;
+    for (int i = 0; i < 600 && hooked != MH_OK; i++) {
+        Sleep(50);
+        MEMORY_BASIC_INFORMATION page;
+        if (!VirtualQuery(text, &page, sizeof page)) continue;
+        // Writable code may still be changing; after two seconds it isn't.
+        if (!(page.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ)) && i < 40) continue;
+        found = locate(text, size, i == 599);
+        if (!found) continue;
+        hooked = MH_CreateHook((void *)game_pcall, (void *)pcall_hook, (void **)&real_pcall);
+        if (hooked == MH_OK || hooked == MH_ERROR_ALREADY_CREATED) hooked = MH_EnableHook((void *)game_pcall);
+        if (hooked != MH_OK) log_line("hook: %s, trying again", MH_StatusToString(hooked));
     }
-    if (MH_CreateHook((void *)game_pcall, (void *)pcall_hook, (void **)&real_pcall) != MH_OK ||
-        MH_EnableHook((void *)game_pcall) != MH_OK) {
-        log_line("hook failed");
-        shared->status = ST_HOOK_FAILED;
+    if (hooked != MH_OK) {
+        shared->status = found ? ST_HOOK_FAILED : ST_NO_PATTERN;
         return 1;
     }
     log_line("ready");
     shared->status = ST_READY;
+
+    HWND window = NULL;
+    for (int i = 0; i < 600 && !window; i++) { Sleep(100); EnumWindows(find_window, (LPARAM)&window); }
+    if (window) {
+        game_proc = (WNDPROC)GetWindowLongPtrA(window, GWLP_WNDPROC);
+        SetWindowLongPtrA(window, GWLP_WNDPROC, (LONG_PTR)window_proc);
+    }
+    log_line("window: %d", window != NULL);
     return 0;
 }
 
