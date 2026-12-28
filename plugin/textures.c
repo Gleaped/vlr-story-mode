@@ -28,7 +28,7 @@ enum {
     MAX_PICTURES = 8192, NAMES = 65536,
     GL_TEXTURE_2D_ = 0x0DE1, GL_BGRA_ = 0x80E1, GL_8888_REV = 0x8367, GL_UNSIGNED_BYTE_ = 0x1401,
     GL_ROW_LENGTH = 0x0CF2, GL_MAX_LEVEL = 0x813D, GL_MAX_SIZE = 0x0D33,
-    GL_BC7 = 0x8E8C, GL_MIN_FILTER = 0x2801, GL_SMOOTH_FILTER = 0x2703, GL_ANISOTROPY = 0x84FE,
+    GL_BC7 = 0x8E8C, GL_MIN_FILTER = 0x2801, GL_SMOOTH_FILTER = 0x2703, GL_ANISOTROPY = 0x84FE, GL_SIZE_BIAS = 0x8501,
     SHARP_AT_AN_ANGLE = 16,  // Floors are seen at one.
 };
 
@@ -44,6 +44,7 @@ static image_fn real_image;
 static blocks_fn upload_blocks;
 static void (WINAPI *real_parameter)(unsigned target, unsigned name, int value);
 static void (WINAPI *real_bind)(unsigned target, unsigned name);
+static void (WINAPI *float_parameter)(unsigned target, unsigned name, float value);
 static uint8_t ours[NAMES];     // By the driver's names for textures: 1 = replaced by blocks, plus the kind of picture times two.
 static unsigned bound;
 static int blocks_found, skip_w, skip_h;
@@ -151,6 +152,7 @@ static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h
     real_parameter(target, GL_MAX_LEVEL, p->levels - first - 1);
     real_parameter(target, GL_MIN_FILTER, GL_SMOOTH_FILTER);
     real_parameter(target, GL_ANISOTROPY, SHARP_AT_AN_ANGLE);
+    if (float_parameter) float_parameter(target, GL_SIZE_BIAS, -0.5f);  // Lean towards the larger sizes.
     ours[bound] = 1 | p->kind << 1;
     skip_w = w;  // The game's own smaller sizes come next.
     skip_h = h;
@@ -204,7 +206,11 @@ static void WINAPI image_hook(unsigned target, int level, int internal, int w, i
         w == (skip_w >> level ? skip_w >> level : 1) && h == (skip_h >> level ? skip_h >> level : 1)) return;
     if (target == GL_TEXTURE_2D_ && !level) {
         skip_w = 0;
-        if (bound < NAMES && ours[bound]) { ours[bound] = 0; real_parameter(target, GL_MAX_LEVEL, 1000); }
+        if (bound < NAMES && ours[bound]) { 
+            ours[bound] = 0;
+            real_parameter(target, GL_MAX_LEVEL, 1000);
+            if (float_parameter) float_parameter(target, GL_SIZE_BIAS, 0);
+        }
     }
     if (data && target == GL_TEXTURE_2D_ && !level && !border && w > 0 && h > 0 && w <= MOST_WIDE && h <= MOST_HIGH &&
         format == GL_BGRA_ && (type == GL_8888_REV || type == GL_UNSIGNED_BYTE_) && upload_larger(target, internal, w, h, data)) return;
@@ -250,6 +256,7 @@ static BOOL hook_uploads(void) {
     if (!gl) return FALSE;
     get_integer = (void *)GetProcAddress(gl, "glGetIntegerv");
     pixel_store = (void *)GetProcAddress(gl, "glPixelStorei");
+    float_parameter = (void *)GetProcAddress(gl, "glTexParameterf");
     return hook(gl, "glBindTexture", (void *)bind_hook, (void **)&real_bind) &&
            hook(gl, "glTexParameteri", (void *)parameter_hook, (void **)&real_parameter) &&
            hook(gl, "glTexImage2D", (void *)image_hook, (void **)&real_image);

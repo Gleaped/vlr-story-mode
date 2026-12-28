@@ -61,7 +61,7 @@ static const float DEFAULTS[TUNE] = {
     1.00f, 0.60f, 0.25f, 0.18f,   // on, shadow depth, soft light wrap, rim light
     0.12f, 20.0f, 0.35f, 1.00f,   // highlight, its tightness, texture relief, sharper textures
     -0.45f, 0.60f, 0.66f, 1.00f,  // direction to the main light (view space), exposure
-    0.00f, 0.15f, 0.88f, 0.00f,   // debug view, shading on scenery, where highlights start to roll off
+    0.00f, 0.15f, 0.88f, 0.26f,   // debug view, shading on scenery, where highlights start to roll off, surface detail
 };
 static float tune[TUNE];  // Filled by improve_visuals, so a missing ini still gives the defaults.
 static BOOL enabled = TRUE;
@@ -166,6 +166,37 @@ static const char FRAGMENT_DECL[] = SHAPED SETTINGS_DECL
     "float vlrIsSkin(vec3 c) {\n"
     " float most = max(c.r, 1e-3), sat = (c.r - c.b) / most;\n"
     " return smoothstep(0.04, 0.12, sat) * (1.0 - smoothstep(0.55, 0.75, sat)) * smoothstep(0.0, 0.05, (c.r - c.g) / most);\n"
+    "}\n"
+    "float vlrHash(vec2 p) {\n"
+    " vec3 q = fract(vec3(p.xyx) * 0.1031);\n"
+    " q += dot(q, q.yzx + 33.33);\n"
+    " return fract((q.x + q.y) * q.z);\n"
+    "}\n"
+    "float vlrNoise(vec2 p) {\n"
+    " vec2 c = floor(p), f = p - c;\n"
+    " f = f * f * (3.0 - 2.0 * f);\n"
+    " return mix(mix(vlrHash(c), vlrHash(c + vec2(1.0, 0.0)), f.x),\n"
+    "            mix(vlrHash(c + vec2(0.0, 1.0)), vlrHash(c + vec2(1.0, 1.0)), f.x), f.y) * 2.0 - 1.0;\n"
+    "}\n"
+    // Fine grain for walls and floors seen closer than their painted textures can show. It averages
+    // out to nothing, fades where it would be too small to see, and leaves evenly coloured surfaces alone.
+    "float vlrGrain(sampler2D t, vec2 uv) {\n"
+    " vec2 size = vec2(textureSize(t, 0));\n"
+    " if (min(size.x, size.y) < 512.0) return 0.0;\n"
+    " size *= 0.25;\n"  // The larger textures are four times the game's own.
+    " vec2 p = uv * size, dx = dFdx(p), dy = dFdy(p);\n"
+    " float across = length(dx), down = length(dy), rate = sqrt(max(across, down) * sqrt(across * down)), rough = 0.0;\n"
+    " for (int i = 0; i < 4; i++) {\n"
+    "  vec2 at = uv + vec2((i & 1) * 2 - 1, (i & 2) - 1) * 5.0 / size;\n"
+    "  rough += dot(abs(textureLod(t, at, 2.0).rgb - textureLod(t, at, 5.0).rgb), vec3(0.0833));\n"
+    " }\n"
+    " float sum = 0.0, cell = 3.1, share = 0.8;\n"
+    " for (int i = 0; i < 5; i++) {\n"
+    "  float seen = 1.0 - smoothstep(0.3, 0.8, rate / cell);\n"
+    "  if (seen > 0.0) sum += seen * share * vlrNoise(mat2(0.8, 0.6, -0.6, 0.8) * p / cell + float(i) * 17.3);\n"
+    "  p = p.yx; cell *= 0.53; share *= 0.95;\n"
+    " }\n"
+    " return sum * smoothstep(0.004, 0.03, rough);\n"
     "}\n";
 
 // Menus and text are drawn from small textures, which stay as they are.
@@ -177,6 +208,8 @@ static const char PICTURE_DECL[] = SETTINGS_DECL TEXTURE_CODE
 
 static const char FRAGMENT_CODE[] =
     "\n{\n"
+    " if (vlrTune[0].x * vlrTune[3].w > 0.0 && vlrSkin < 0.5 && vlrTune[5].z < 0.5)\n"
+    "  outColor.rgb *= max(0.0, 1.0 + vlrTune[3].w * vlrGrain(uTextureUnit, varTexCoord0.xy));\n"
     " float amount = vlrTune[0].x * mix(vlrTune[3].y, 1.0, vlrSkin);\n"
     " if (amount > 0.0 && dot(vlrNormal, vlrNormal) > 1e-6) {\n"
     "  vec3 N = normalize(vlrNormal), V = normalize(vlrEye);\n"
@@ -399,6 +432,7 @@ static void read_settings(void) {
     tune[11] = 1 + (tune[11] - 1) * (depth < 1 ? depth : 1);
     scene_match = GetPrivateProfileIntA("Visuals", "SceneLight", 100, ini) / 100.0f;
     smooth_shapes = GetPrivateProfileIntA("Visuals", "SmoothShapes", 1, ini) != 0;
+    tune[15] *= GetPrivateProfileIntA("Visuals", "SurfaceDetail", 100, ini) / 100.0f;
     tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
 }
 
