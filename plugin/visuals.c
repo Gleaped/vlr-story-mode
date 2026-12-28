@@ -41,7 +41,7 @@ static source_fn real_source[2];
 static attach_fn real_attach[2];
 static use_fn real_use[2];
 static number_fn real_number[2];
-static clear_fn real_clear;
+static clear_fn real_clear, real_unit[2];
 static PROC (WINAPI *real_get_proc)(const char *name);
 // The game's programs for 3D models and for pictures, in the order they were made.
 static struct { unsigned shader, program; int location; } ours[2];
@@ -575,6 +575,9 @@ static void WINAPI use_1(unsigned p) { use_common(real_use[1], p); }
 static void WINAPI number_0(int l, int v) { number_common(real_number[0], l, v); }
 static void WINAPI number_1(int l, int v) { number_common(real_number[1], l, v); }
 
+static void WINAPI unit_0(unsigned unit) { texture_unit(unit - 0x84C0); real_unit[0](unit); }
+static void WINAPI unit_1(unsigned unit) { texture_unit(unit - 0x84C0); real_unit[1](unit); }
+
 static PROC WINAPI get_proc_hook(const char *name) {
     PROC p = real_get_proc(name);
     if (!p || (ULONG_PTR)name < 0x10000) return p;
@@ -586,6 +589,8 @@ static PROC WINAPI get_proc_hook(const char *name) {
         {"glAttachObjectARB", (void *)attach_1, (void **)&real_attach[1]},
         {"glUseProgram", (void *)use_0, (void **)&real_use[0]},
         {"glUseProgramObjectARB", (void *)use_1, (void **)&real_use[1]},
+        {"glActiveTexture", (void *)unit_0, (void **)&real_unit[0]},
+        {"glActiveTextureARB", (void *)unit_1, (void **)&real_unit[1]},
         {"glUniform1i", (void *)number_0, (void **)&real_number[0]},
         {"glUniform1iARB", (void *)number_1, (void **)&real_number[1]},
     };

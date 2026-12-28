@@ -11,3 +11,6 @@ void textures_ready(PROC (WINAPI *get_proc)(const char *name));
 // What the texture in use belongs to, if it is one of the larger ones.
 enum texture_kind { TEXTURE_PLAIN, TEXTURE_CHARACTER, TEXTURE_EYE, TEXTURE_ROUND };  // Round: a thing in a room.
 enum texture_kind texture_kind(void);
+
+// Call when the game turns to another texture unit, counted from 0.
+void texture_unit(unsigned number);

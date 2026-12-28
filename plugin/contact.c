@@ -83,6 +83,10 @@ void draw_contact_shadows(void *get_proc, const float m[16], float strength, voi
 #define FIND_LATER(result, name, args) if (!(*(PROC *)&name = later(#name))) missing++;
         GL_10(FIND_10)
         GL_LATER(FIND_LATER)
+        // This one through the plugin's own version, which keeps track of the unit in use.
+        get_proc_fn tracked = (get_proc_fn)(void *)GetProcAddress(dll, "wglGetProcAddress");
+        if (tracked) *(PROC *)&glActiveTexture = tracked("glActiveTexture");
+        if (!glActiveTexture) missing++;
         if (missing) { log("contact shadows: %d functions missing", missing); return; }
         unsigned v = glCreateShader(0x8B31), f = glCreateShader(0x8B30);
         const char *text = VERTEX;

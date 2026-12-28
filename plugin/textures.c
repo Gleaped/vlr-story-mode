@@ -46,7 +46,8 @@ static void (WINAPI *real_parameter)(unsigned target, unsigned name, int value);
 static void (WINAPI *real_bind)(unsigned target, unsigned name);
 static void (WINAPI *float_parameter)(unsigned target, unsigned name, float value);
 static uint8_t ours[NAMES];     // By the driver's names for textures: 1 = replaced by blocks, plus the kind of picture times two.
-static unsigned bound;
+static unsigned bound;           // The texture in use on the unit being set up.
+static unsigned bounds[8], unit;  // The same for each unit; models show the one on the first.
 static int blocks_found, skip_w, skip_h;
 static void (WINAPI *get_integer)(unsigned name, int *value);
 static void (WINAPI *pixel_store)(unsigned name, int value);
@@ -159,7 +160,12 @@ static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h
     return TRUE;
 }
 
-enum texture_kind texture_kind(void) { return bound < NAMES ? ours[bound] >> 1 : TEXTURE_PLAIN; }
+enum texture_kind texture_kind(void) { return bounds[0] < NAMES ? ours[bounds[0]] >> 1 : TEXTURE_PLAIN; }
+
+void texture_unit(unsigned number) {
+    unit = number;
+    bound = unit < 8 ? bounds[unit] : 0;
+}
 
 static BOOL upload_larger(unsigned target, int internal, int w, int h, const void *data) {
     uint64_t id = checksum(data, w * h * 4);
@@ -187,7 +193,10 @@ static BOOL upload_larger(unsigned target, int internal, int w, int h, const voi
 }
 
 static void WINAPI bind_hook(unsigned target, unsigned name) {
-    if (target == GL_TEXTURE_2D_) bound = name;
+    if (target == GL_TEXTURE_2D_) {
+        bound = name;
+        if (unit < 8) bounds[unit] = name;
+    }
     real_bind(target, name);
 }
 
