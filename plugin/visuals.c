@@ -5,6 +5,10 @@
 // (normals), so we add a few lines to those shaders as the game loads them and
 // light the characters per pixel. No model, texture or colour is replaced.
 //
+// A third small shader rounds the characters' outlines: each triangle is split and its
+// middle follows the surface directions at its corners. Corners that are meant to be sharp
+// are marked by shapes.c and stay where they are.
+//
 // If a folder named "shader-dump" exists next to the plugin, the original sources
 // are written there.
 #include <stdio.h>
@@ -13,6 +17,7 @@
 #include <windows.h>
 #include "../third_party/minhook/include/MinHook.h"
 #include "scene.h"
+#include "shapes.h"
 #include "textures.h"
 #include "visuals.h"
 
@@ -44,7 +49,11 @@ static int skin_location = -1;  // Where the game tells the program for 3D model
 static unsigned skin_program;
 static BOOL model_program;      // The program for 3D models is in use.
 static BOOL new_picture;        // Nothing but scenery has been drawn since the screen was cleared.
-static float scene_match = 1;
+static float scene_match = 1, smooth_shapes = 1;
+static enum texture_kind kind_in_use;  // As the shaders were last told.
+static int extra_location;
+static void (WINAPI *real_elements)(unsigned mode, int count, unsigned type, const void *indices);
+static void (WINAPI *real_arrays)(unsigned mode, int first, int count);
 
 // Settings in the order the shader reads them; see SETTINGS_DECL.
 enum { TUNE = 16 };
@@ -57,10 +66,10 @@ static const float DEFAULTS[TUNE] = {
 static float tune[TUNE];  // Filled by improve_visuals, so a missing ini still gives the defaults.
 static BOOL enabled = TRUE;
 
-#define SETTINGS_DECL "\nuniform vec4 vlrTune[5];\n"
+#define SETTINGS_DECL "\nuniform vec4 vlrTune[6];\n"
 
 static const char VERTEX_DECL[] = SETTINGS_DECL
-    "out vec3 vlrNormal;\nout vec3 vlrEye;\nflat out float vlrSkin;\n";
+    "out vec3 vlrNormal;\nout vec3 vlrEye;\nout float vlrSkin;\nout float vlrHard;\n";
 static const char VERTEX_CODE[] =
     "\n{\n"
     " vec3 n = inVertexNormal.xyz;\n"
@@ -72,8 +81,63 @@ static const char VERTEX_CODE[] =
     " } else n = (vec4(n, 0.0) * uWorldMatrix).xyz;\n"
     " vlrNormal = (vec4(n, 0.0) * uMvpMatrix).xyz;\n"
     " vlrEye = view.xyz;\n"
-    " vlrSkin = uSkinMesh > 0 ? 1.0 : 0.0;\n"
+    " vlrSkin = uSkinMesh > 0 ? 1.0 : vlrTune[5].x;\n"
+    " vlrHard = dot(inVertexNormal.xyz, inVertexNormal.xyz) < 0.5 ? 1.0 : 0.0;\n"
     "}\n";
+
+// Rounds characters off with curved triangles (Vlachos and others, "Curved PN Triangles").
+// An edge depends on nothing but its two ends, so neighbours always meet.
+static const char SHAPE_SHADER[] =
+    "#version 150\n" SETTINGS_DECL
+    "layout(triangles) in;\nlayout(triangle_strip, max_vertices = 24) out;\n"
+    "uniform mat4 uProjectionMatrix;\n"
+    "in vec4 varVertexColor[];\nin vec4 varTexCoord0[];\nin vec3 vlrNormal[];\nin vec3 vlrEye[];\nin float vlrSkin[];\nin float vlrHard[];\n"
+    "out vec4 vlrColorS;\nout vec4 vlrCoordS;\nout vec3 vlrNormalS;\nout vec3 vlrEyeS;\nflat out float vlrSkinS;\n"
+    "vec3 P[3], N[3], E[6], M;\n"
+    // The point a third of the way from corner a to corner b, moved onto a's surface.
+    "vec3 third(int a, int b) {\n"
+    " vec3 d = P[b] - P[a];\n"
+    " float most = 0.3 * length(d);\n"
+    " return (2.0 * P[a] + P[b] - (vlrHard[a] > 0.5 ? 0.0 : clamp(dot(d, N[a]), -most, most)) * N[a]) / 3.0;\n"
+    "}\n"
+    "void corner(vec3 w) {\n"
+    " vec3 u = w * w;\n"
+    " vec3 p = P[0] * u.x * w.x + P[1] * u.y * w.y + P[2] * u.z * w.z\n"
+    "        + 3.0 * (E[0] * u.x * w.y + E[1] * u.y * w.x + E[2] * u.y * w.z + E[3] * u.z * w.y + E[4] * u.z * w.x + E[5] * u.x * w.z)\n"
+    "        + 6.0 * M * w.x * w.y * w.z;\n"
+    " vlrColorS = varVertexColor[0] * w.x + varVertexColor[1] * w.y + varVertexColor[2] * w.z;\n"
+    " vlrCoordS = varTexCoord0[0] * w.x + varTexCoord0[1] * w.y + varTexCoord0[2] * w.z;\n"
+    " vlrNormalS = N[0] * w.x + N[1] * w.y + N[2] * w.z;\n"
+    " vlrEyeS = -p;\n"
+    " vlrSkinS = vlrSkin[0];\n"
+    " gl_Position = vec4(p, 1.0) * uProjectionMatrix;\n"
+    " EmitVertex();\n"
+    "}\n"
+    "void main() {\n"
+    " for (int i = 0; i < 3; i++) { P[i] = -vlrEye[i]; N[i] = dot(vlrNormal[i], vlrNormal[i]) > 1e-9 ? normalize(vlrNormal[i]) : vec3(0.0); }\n"
+    " if (vlrTune[0].x * vlrTune[5].y <= 0.0 || (vlrSkin[0] < 0.5 && vlrTune[5].z < 0.5)) {\n"
+    "  for (int i = 0; i < 3; i++) {\n"
+    "   vlrColorS = varVertexColor[i]; vlrCoordS = varTexCoord0[i]; vlrNormalS = N[i]; vlrEyeS = vlrEye[i]; vlrSkinS = vlrSkin[i];\n"
+    "   gl_Position = gl_in[i].gl_Position;\n"
+    "   EmitVertex();\n"
+    "  }\n"
+    "  return;\n"
+    " }\n"
+    " E[0] = third(0, 1); E[1] = third(1, 0); E[2] = third(1, 2); E[3] = third(2, 1); E[4] = third(2, 0); E[5] = third(0, 2);\n"
+    " vec3 middle = (E[0] + E[1] + E[2] + E[3] + E[4] + E[5]) / 6.0;\n"
+    " M = middle + 0.5 * (middle - (P[0] + P[1] + P[2]) / 3.0);\n"
+    " for (int row = 0; row < 4; row++) {\n"
+    "  float a = float(row) / 4.0, b = float(row + 1) / 4.0;\n"
+    "  for (int i = 0; i <= 2 * (3 - row) + 2; i++) {\n"
+    "   float x = (i & 1) == 0 ? a : b, y = float(i / 2) / 4.0;\n"
+    "   corner(vec3(max(0.0, 1.0 - x - y), x, y));\n"
+    "  }\n"
+    "  EndPrimitive();\n"
+    " }\n"
+    "}\n";
+
+// What comes out of it, under the names the pixels' shader knows.
+#define SHAPED "\n#define varVertexColor vlrColorS\n#define varTexCoord0 vlrCoordS\n#define vlrNormal vlrNormalS\n#define vlrEye vlrEyeS\n#define vlrSkin vlrSkinS\n"
 
 // Catmull-Rom sampling: keeps edges crisp where a small texture is stretched over
 // many pixels. `extra` pushes the edges a little further; used for the painted backgrounds.
@@ -95,7 +159,7 @@ static const char VERTEX_CODE[] =
     " return mix(plain, clamp(s + (s - plain) * extra, 0.0, 1.0), near);\n" \
     "}\n"
 
-static const char FRAGMENT_DECL[] = SETTINGS_DECL
+static const char FRAGMENT_DECL[] = SHAPED SETTINGS_DECL
     "in vec3 vlrNormal;\nin vec3 vlrEye;\nflat in float vlrSkin;\n"
     TEXTURE_CODE
     // How much a colour looks like skin: reddish, but neither grey nor strongly coloured.
@@ -210,6 +274,26 @@ static char *improve(const char *text, BOOL *fragment) {
 // The pair for 3D models only works together, and a driver can accept each half and
 // still refuse the two. If so, both get the game's own source back.
 static struct { unsigned shader; char *original; } pair[2];
+static unsigned shape_shader;
+
+static unsigned make_shape_shader(void) {
+    unsigned (WINAPI *create)(unsigned) = (void *)real_get_proc("glCreateShader");
+    source_fn source = (source_fn)(void *)real_get_proc("glShaderSource");
+    void (WINAPI *compile)(unsigned) = (void *)real_get_proc("glCompileShader");
+    info_fn get = (info_fn)(void *)real_get_proc("glGetShaderiv");
+    text_fn log = (text_fn)(void *)real_get_proc("glGetShaderInfoLog");
+    if (!create || !source || !compile || !get || !log) return 0;
+    unsigned shader = create(0x8DD9);
+    const char *text = SHAPE_SHADER;
+    char why[1024] = "";
+    int ok = 0;
+    source(shader, 1, &text, NULL);
+    compile(shader);
+    get(shader, 0x8B81, &ok);
+    log(shader, sizeof why, NULL, why);
+    say("shader %u (curves): %s %s", shader, ok ? "ready" : "refused", why);
+    return shader;
+}
 
 static void check_pair(source_fn real_source) {
     unsigned (WINAPI *create)(void) = (void *)real_get_proc("glCreateProgram");
@@ -223,6 +307,8 @@ static void check_pair(source_fn real_source) {
     if (program) {
         attach(program, pair[0].shader);
         attach(program, pair[1].shader);
+        if (!shape_shader) shape_shader = make_shape_shader();
+        attach(program, shape_shader);
         link(program);
         get(program, 0x8B82, &ok);
         drop(program);
@@ -233,6 +319,7 @@ static void check_pair(source_fn real_source) {
         real_source(pair[i].shader, 1, &text, NULL);
         if (compile) compile(pair[i].shader);
     }
+    if (!ok) shape_shader = 0;
     for (int i = 0; i < 2; i++) { free(pair[i].original); pair[i].original = NULL; }
 }
 
@@ -283,6 +370,10 @@ static void attach_common(attach_fn real_attach, unsigned program, unsigned shad
     real_attach(program, shader);
     for (int i = 0; i < 2; i++)
         if (shader && shader == ours[i].shader) { ours[i].program = program; ours[i].location = -2; }
+    if (shape_shader && shader == pair[1].shader) {
+        attach_fn attach = (attach_fn)(void *)real_get_proc("glAttachShader");
+        attach(program, shape_shader);
+    }
 }
 
 static void read_settings(void) {
@@ -307,6 +398,7 @@ static void read_settings(void) {
     tune[1] *= depth; tune[3] *= depth; tune[4] *= depth; tune[6] *= depth;
     tune[11] = 1 + (tune[11] - 1) * (depth < 1 ? depth : 1);
     scene_match = GetPrivateProfileIntA("Visuals", "SceneLight", 100, ini) / 100.0f;
+    smooth_shapes = GetPrivateProfileIntA("Visuals", "SmoothShapes", 1, ini) != 0;
     tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
 }
 
@@ -342,7 +434,7 @@ static void use_common(use_fn real_use, unsigned program) {
     }
     if (!set_uniform || ours[i].location < 0) return;
     // Every time, because linking the program again would clear them.
-    float values[TUNE + 4];
+    float values[TUNE + 8] = {0};
     memcpy(values, tune, sizeof tune);
     if (!enabled) values[0] = 0;
     const struct scene *s = scene_light();
@@ -354,8 +446,11 @@ static void use_common(use_fn real_use, unsigned program) {
     values[1] *= 1 + (0.25f - 0.6f * (s->brightness < 0.6f ? s->brightness : 0.6f)) * match;
     memcpy(values + TUNE, s->colour, sizeof s->colour);
     values[TUNE + 3] = match;
-    set_uniform(ours[i].location, TUNE / 4 + 1, values);
+    values[TUNE + 5] = smooth_shapes;
+    set_uniform(ours[i].location, TUNE / 4 + 2, values);
     model_program = program == skin_program;
+    kind_in_use = TEXTURE_PLAIN;
+    extra_location = ours[i].location + TUNE / 4 + 1;
 }
 
 static void number_common(number_fn real_number, int location, int value) {
@@ -370,6 +465,31 @@ static void WINAPI clear_hook(unsigned what) {
     real_clear(what);
 }
 
+// Some parts of a character, such as hair, don't bend with the body. The game draws those
+// like furniture; only their texture tells them apart.
+static void before_draw(void) {
+    if (!model_program) return;
+    enum texture_kind kind = texture_kind();
+    if (kind == kind_in_use) return;
+    kind_in_use = kind;
+    const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN, 0};
+    set_uniform(extra_location, 1, values);
+}
+
+static void WINAPI elements_hook(unsigned mode, int count, unsigned type, const void *indices) {
+    before_draw();
+    struct shape was;
+    BOOL shaped = model_program && enabled && smooth_shapes > 0 && kind_in_use != TEXTURE_PLAIN &&
+                  prepare_shape((void *)real_get_proc, mode, count, type, indices, &was);
+    real_elements(mode, count, type, indices);
+    if (shaped) finish_shape(&was);
+}
+
+static void WINAPI arrays_hook(unsigned mode, int first, int count) {
+    before_draw();
+    real_arrays(mode, first, count);
+}
+
 static void WINAPI source_0(unsigned s, int n, const char **t, const int *l) { source_common(real_source[0], s, n, t, l); }
 static void WINAPI source_1(unsigned s, int n, const char **t, const int *l) { source_common(real_source[1], s, n, t, l); }
 static void WINAPI attach_0(unsigned p, unsigned s) { attach_common(real_attach[0], p, s); }
@@ -382,6 +502,7 @@ static void WINAPI number_1(int l, int v) { number_common(real_number[1], l, v);
 static PROC WINAPI get_proc_hook(const char *name) {
     PROC p = real_get_proc(name);
     if (!p || (ULONG_PTR)name < 0x10000) return p;
+    textures_ready(real_get_proc);
     static const struct { const char *name; void *ours, **real; } wanted[] = {
         {"glShaderSource", (void *)source_0, (void **)&real_source[0]},
         {"glShaderSourceARB", (void *)source_1, (void **)&real_source[1]},
@@ -420,6 +541,14 @@ void improve_visuals(HMODULE self, void (*log)(const char *fmt, ...)) {
     void *clear = (void *)GetProcAddress(gl, "glClear");
     if (!clear || MH_CreateHook(clear, (void *)clear_hook, (void **)&real_clear) != MH_OK || MH_EnableHook(clear) != MH_OK)
         log("visuals: the light can't follow the scene");
+    const struct { const char *name; void *ours, **real; } draws[] = {
+        {"glDrawElements", (void *)elements_hook, (void **)&real_elements},
+        {"glDrawArrays", (void *)arrays_hook, (void **)&real_arrays},
+    };
+    for (int i = 0; i < 2; i++) {
+        void *at = (void *)GetProcAddress(gl, draws[i].name);
+        if (!at || MH_CreateHook(at, draws[i].ours, draws[i].real) != MH_OK || MH_EnableHook(at) != MH_OK) log("visuals: %s can't be followed", draws[i].name);
+    }
     void *target = (void *)GetProcAddress(gl, "wglGetProcAddress");
     MH_STATUS s = target ? MH_CreateHook(target, (void *)get_proc_hook, (void **)&real_get_proc) : MH_ERROR_FUNCTION_NOT_FOUND;
     if (s == MH_OK) s = MH_EnableHook(target);

@@ -256,7 +256,7 @@ static DWORD WINAPI start(void *self) {
     }
     log_line("ready");
     shared->status = ST_READY;
-    if (shared->fix_lips) fix_lips(text, size, log_line);
+    if (shared->fix_lips) fix_lips(text, size, &shared->fix_lips, log_line);
 
     HWND window = NULL;
     for (int i = 0; i < 600 && !window; i++) { Sleep(100); EnumWindows(find_window, (LPARAM)&window); }

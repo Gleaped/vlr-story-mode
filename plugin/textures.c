@@ -1,14 +1,18 @@
-// Larger copies of the painted backgrounds.
+// Larger copies of the painted backgrounds, and of the textures on rooms and characters.
 //
-// The game hands each background to the graphics driver as a 960x544 picture. It is
-// recognised by a checksum of its pixels and replaced by the larger copy, when a pack in
-// the Textures folder has one. Nothing in the game's own folder changes.
+// The game hands every picture to the graphics driver itself. Each is recognised by a
+// checksum of its pixels and replaced by the larger copy, when a pack in the Textures
+// folder has one. Nothing in the game's own folder changes.
 //
-// tools/upscale.py makes the packs: "VLRT", the number of pictures, then for each its
-// checksum, position and size, followed by the pictures as PNG files.
+// tools/upscale.py makes the packs for backgrounds: "VLRT", the number of pictures, then
+// for each its checksum, position and size, followed by the pictures as PNG files.
+//
+// tools/upscale_models.py makes the others: "VLRB", the number of pictures, then a `block`
+// for each, followed by the pictures. They are in the BC7 format that graphics cards read
+// directly, with every smaller size included, so loading a room takes no longer.
 //
 // If a folder named "save-originals" exists next to the plugin, the originals are written
-// there as <checksum>.bmp, ready for tools/upscale.py.
+// there as <checksum>.bmp, ready for those tools.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,24 +24,34 @@
 #include "../third_party/minhook/include/MinHook.h"
 
 enum {
-    WIDTH = 960, HEIGHT = 544,  // A few pictures are twice as tall.
-    MAX_PICTURES = 4096,
+    MOST_WIDE = 1024, MOST_HIGH = 1088,
+    MAX_PICTURES = 8192, NAMES = 65536,
     GL_TEXTURE_2D_ = 0x0DE1, GL_BGRA_ = 0x80E1, GL_8888_REV = 0x8367, GL_UNSIGNED_BYTE_ = 0x1401,
     GL_ROW_LENGTH = 0x0CF2, GL_MAX_LEVEL = 0x813D, GL_MAX_SIZE = 0x0D33,
+    GL_BC7 = 0x8E8C, GL_MIN_FILTER = 0x2801, GL_SMOOTH_FILTER = 0x2703, GL_ANISOTROPY = 0x84FE,
+    SHARP_AT_AN_ANGLE = 16,  // Floors are seen at one.
 };
 
-typedef struct { uint64_t id; uint32_t offset, size, pack; } picture;
+typedef struct { uint64_t id; uint32_t offset, size, pack; uint16_t w, h; uint8_t levels, kind; } picture;
+typedef struct { uint64_t id; uint32_t offset, size; uint16_t w, h, levels, kind; } block;  // As it is in the file.
 
 typedef void (WINAPI *image_fn)(unsigned target, int level, int internal, int w, int h, int border, unsigned format, unsigned type, const void *data);
 
 static void (*say)(const char *fmt, ...);
+typedef void (WINAPI *blocks_fn)(unsigned target, int level, unsigned internal, int w, int h, int border, int size, const void *data);
+
 static image_fn real_image;
+static blocks_fn upload_blocks;
+static void (WINAPI *real_parameter)(unsigned target, unsigned name, int value);
+static void (WINAPI *real_bind)(unsigned target, unsigned name);
+static uint8_t ours[NAMES];     // By the driver's names for textures: 1 = replaced by blocks, plus the kind of picture times two.
+static unsigned bound;
+static int blocks_found, skip_w, skip_h;
 static void (WINAPI *get_integer)(unsigned name, int *value);
 static void (WINAPI *pixel_store)(unsigned name, int value);
-static void (WINAPI *tex_parameter)(unsigned target, unsigned name, int value);
 static picture *pictures;
 static int picture_count, pack_count;
-static char folder[MAX_PATH], dump[MAX_PATH], packs[256][64];
+static char folder[MAX_PATH], dump[MAX_PATH], packs[512][64];
 
 static uint64_t checksum(const uint8_t *p, int n) {
     uint64_t h = 0xCBF29CE484222325ull;
@@ -49,8 +63,10 @@ static void save(uint64_t id, int w, int h, const void *data) {
     char path[MAX_PATH + 32];
     snprintf(path, sizeof path, "%s%08x%08x.bmp", dump, (unsigned)(id >> 32), (unsigned)id);
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
-    BITMAPFILEHEADER file = {.bfType = 0x4D42, .bfOffBits = sizeof file + sizeof(BITMAPINFOHEADER)};
-    BITMAPINFOHEADER info = {.biSize = sizeof info, .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32};
+    BITMAPFILEHEADER file = {.bfType = 0x4D42, .bfOffBits = sizeof file + sizeof(BITMAPV4HEADER)};
+    BITMAPV4HEADER info = {.bV4Size = sizeof info, .bV4Width = w, .bV4Height = -h, .bV4Planes = 1, .bV4BitCount = 32,
+                           .bV4V4Compression = BI_BITFIELDS, .bV4RedMask = 0xFF0000, .bV4GreenMask = 0xFF00,
+                           .bV4BlueMask = 0xFF, .bV4AlphaMask = 0xFF000000};
     file.bfSize = file.bfOffBits + w * h * 4;
     FILE *f = fopen(path, "wb");
     if (!f) return;
@@ -112,11 +128,43 @@ static uint8_t *decode(uint8_t *png, uint32_t size, int *w, int *h) {
     return out;
 }
 
+// Uploads a picture that is stored the way the graphics card wants it, all sizes included.
+static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h) {
+    int limit = 0;
+    get_integer(GL_MAX_SIZE, &limit);
+    if (!upload_blocks || p->w > limit || p->h > limit || p->w * h != p->h * w || bound >= NAMES) return FALSE;
+    uint8_t *data = read_picture(p), *at = data, *end = data + p->size;
+    if (!data) return FALSE;
+    // The game can only use so much memory. If it is getting tight, leave out the largest size.
+    MEMORYSTATUSEX memory = {.dwLength = sizeof memory};
+    int first = GlobalMemoryStatusEx(&memory) && memory.ullAvailVirtual < 700u << 20 && p->levels > 3 ? 1 : 0;
+    for (int i = 0; i < p->levels; i++) {
+        int lw = p->w >> i, lh = p->h >> i;
+        if (lw < 1) lw = 1;
+        if (lh < 1) lh = 1;
+        int size = (lw + 3) / 4 * ((lh + 3) / 4) * 16;
+        if (at + size > end) { free(data); return FALSE; }
+        if (i >= first) upload_blocks(target, i - first, GL_BC7, lw, lh, 0, size, at);
+        at += size;
+    }
+    free(data);
+    real_parameter(target, GL_MAX_LEVEL, p->levels - first - 1);
+    real_parameter(target, GL_MIN_FILTER, GL_SMOOTH_FILTER);
+    real_parameter(target, GL_ANISOTROPY, SHARP_AT_AN_ANGLE);
+    ours[bound] = 1 | p->kind << 1;
+    skip_w = w;  // The game's own smaller sizes come next.
+    skip_h = h;
+    return TRUE;
+}
+
+enum texture_kind texture_kind(void) { return bound < NAMES ? ours[bound] >> 1 : TEXTURE_PLAIN; }
+
 static BOOL upload_larger(unsigned target, int internal, int w, int h, const void *data) {
     uint64_t id = checksum(data, w * h * 4);
     if (dump[0]) save(id, w, h, data);
     picture key = {.id = id}, *found = bsearch(&key, pictures, picture_count, sizeof key, by_id);
     if (!found) return FALSE;
+    if (found->levels) return upload_block_picture(found, target, w, h);
     int big_w = 0, big_h = 0, limit = 0, row = 0;
     uint8_t *png = read_picture(found), *big = png ? decode(png, found->size, &big_w, &big_h) : NULL;
     free(png);
@@ -128,7 +176,7 @@ static BOOL upload_larger(unsigned target, int internal, int w, int h, const voi
         pixel_store(GL_ROW_LENGTH, 0);
         real_image(target, 0, internal, big_w, big_h, 0, GL_BGRA_, GL_8888_REV, big);
         pixel_store(GL_ROW_LENGTH, row);
-        tex_parameter(target, GL_MAX_LEVEL, 0);  // The game's smaller sizes no longer fit.
+        real_parameter(target, GL_MAX_LEVEL, 0);  // The game's smaller sizes no longer fit.
     } else {
         say("background %08x%08x: larger copy can't be used", (unsigned)(id >> 32), (unsigned)id);
     }
@@ -136,8 +184,29 @@ static BOOL upload_larger(unsigned target, int internal, int w, int h, const voi
     return good;
 }
 
+static void WINAPI bind_hook(unsigned target, unsigned name) {
+    if (target == GL_TEXTURE_2D_) bound = name;
+    real_bind(target, name);
+}
+
+static void WINAPI parameter_hook(unsigned target, unsigned name, int value) {
+    if (target == GL_TEXTURE_2D_ && bound < NAMES && ours[bound]) {
+        // Far away, a large texture needs its smaller sizes, or it flickers.
+        if (name == GL_MIN_FILTER) value = GL_SMOOTH_FILTER;
+        if (name == GL_ANISOTROPY) value = SHARP_AT_AN_ANGLE;
+        if (name == GL_MAX_LEVEL) return;
+    }
+    real_parameter(target, name, value);
+}
+
 static void WINAPI image_hook(unsigned target, int level, int internal, int w, int h, int border, unsigned format, unsigned type, const void *data) {
-    if (data && target == GL_TEXTURE_2D_ && !level && !border && w == WIDTH && (h == HEIGHT || h == HEIGHT * 2) &&
+    if (target == GL_TEXTURE_2D_ && level && skip_w && bound < NAMES && ours[bound] &&
+        w == (skip_w >> level ? skip_w >> level : 1) && h == (skip_h >> level ? skip_h >> level : 1)) return;
+    if (target == GL_TEXTURE_2D_ && !level) {
+        skip_w = 0;
+        if (bound < NAMES && ours[bound]) { ours[bound] = 0; real_parameter(target, GL_MAX_LEVEL, 1000); }
+    }
+    if (data && target == GL_TEXTURE_2D_ && !level && !border && w > 0 && h > 0 && w <= MOST_WIDE && h <= MOST_HIGH &&
         format == GL_BGRA_ && (type == GL_8888_REV || type == GL_UNSIGNED_BYTE_) && upload_larger(target, internal, w, h, data)) return;
     real_image(target, level, internal, w, h, border, format, type, data);
 }
@@ -153,24 +222,48 @@ static void read_pack(const char *name) {
     uint32_t length = ftell(f);
     rewind(f);
     int before = picture_count;
-    if (fread(head, 4, 2, f) == 2 && !memcmp(head, "VLRT", 4)) {
+    BOOL read = fread(head, 4, 2, f) == 2;
+    if (read && !memcmp(head, "VLRB", 4)) {
+        block b;
+        for (uint32_t i = 0; i < head[1] && picture_count < MAX_PICTURES && fread(&b, sizeof b, 1, f) == 1; i++) {
+            if (b.offset > length || b.size > length - b.offset || !b.levels || b.levels > 16) break;
+            pictures[picture_count++] = (picture){b.id, b.offset, b.size, pack_count, b.w, b.h, b.levels, b.kind & 3};
+            blocks_found++;
+        }
+    } else if (read && !memcmp(head, "VLRT", 4)) {
         for (uint32_t i = 0; i < head[1] && picture_count < MAX_PICTURES && fread(entry, 4, 4, f) == 4; i++) {
             if (entry[2] > length || entry[3] > length - entry[2]) break;
-            pictures[picture_count++] = (picture){(uint64_t)entry[1] << 32 | entry[0], entry[2], entry[3], pack_count};
+            pictures[picture_count++] = (picture){.id = (uint64_t)entry[1] << 32 | entry[0], .offset = entry[2], .size = entry[3], .pack = pack_count};
         }
     }
     fclose(f);
     if (picture_count > before) strcpy(packs[pack_count++], name);
 }
 
+static BOOL hook(HMODULE gl, const char *name, void *ours, void **real) {
+    void *at = (void *)GetProcAddress(gl, name);
+    return at && MH_CreateHook(at, ours, real) == MH_OK && MH_EnableHook(at) == MH_OK;
+}
+
 static BOOL hook_uploads(void) {
     HMODULE gl = LoadLibraryA("opengl32.dll");
-    void *image = gl ? (void *)GetProcAddress(gl, "glTexImage2D") : NULL;
-    if (!image) return FALSE;
+    if (!gl) return FALSE;
     get_integer = (void *)GetProcAddress(gl, "glGetIntegerv");
     pixel_store = (void *)GetProcAddress(gl, "glPixelStorei");
-    tex_parameter = (void *)GetProcAddress(gl, "glTexParameteri");
-    return MH_CreateHook(image, (void *)image_hook, (void **)&real_image) == MH_OK && MH_EnableHook(image) == MH_OK;
+    return hook(gl, "glBindTexture", (void *)bind_hook, (void **)&real_bind) &&
+           hook(gl, "glTexParameteri", (void *)parameter_hook, (void **)&real_parameter) &&
+           hook(gl, "glTexImage2D", (void *)image_hook, (void **)&real_image);
+}
+
+// The driver only names this function once the game has set it up.
+void textures_ready(PROC (WINAPI *get_proc)(const char *name)) {
+    static BOOL asked;
+    if (asked) return;
+    asked = TRUE;
+    const char *(WINAPI *text)(unsigned) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetString");
+    const char *known = text ? text(0x1F03) : NULL;
+    if (known && !strstr(known, "texture_compression_bptc")) { say("this graphics card can't show the larger textures"); return; }
+    upload_blocks = (blocks_fn)(void *)get_proc("glCompressedTexImage2D");
 }
 
 void load_textures(HMODULE self, void (*log)(const char *fmt, ...)) {
@@ -196,5 +289,5 @@ void load_textures(HMODULE self, void (*log)(const char *fmt, ...)) {
     qsort(pictures, picture_count, sizeof *pictures, by_id);
     if (!picture_count && !dump[0]) return;
     BOOL hooked = hook_uploads();
-    say("larger backgrounds: %d in %d packs%s", picture_count, pack_count, hooked ? "" : ", but the game's pictures can't be reached");
+    say("larger pictures: %d backgrounds and %d others in %d packs%s", picture_count - blocks_found, blocks_found, pack_count, hooked ? "" : ", but the game's pictures can't be reached");
 }

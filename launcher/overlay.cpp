@@ -1,6 +1,7 @@
 // The panel along the right side of the game: puzzle guide and options.
 #include "common.h"
 #include "guide.h"
+#include "hidpads.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -26,7 +27,7 @@ const RoomName kRooms[] = {
 };
 
 enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE,
-              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
+              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_ROUND, ITEM_MOUTHS, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -40,6 +41,7 @@ struct Overlay {
     float scale = 1;
     bool picture = true;                     // The better picture, and its two amounts in percent.
     int shading = 100, sharpness = 100;
+    bool round = true;                       // Rounder characters.
     std::vector<wstring> backups;            // Newest first.
     int restore = -1;                        // Which of them to put back at the next launch, or -1.
     std::string state, room, puzzle;
@@ -48,6 +50,7 @@ struct Overlay {
     ItemId selected = ITEM_NEXT;
     RectF slider;
     RECT area = {};           // Visible part of the game window, on screen.
+    int hint = 0;             // How far along holding the combination is, in percent.
     float scroll = 0, scroll_max = 0;
     bool free_scroll = false; // The player scrolled away from the selected item.
     bool highlight = false;   // Show the selection to keyboard players too.
@@ -198,6 +201,7 @@ void read_options() {
         return (int)GetPrivateProfileIntW(section, key, other, g->ini.c_str());
     };
     g->picture = number(L"Visuals", L"ImproveShaders", 1) != 0;  // F9 changes it too.
+    g->round = number(L"Visuals", L"SmoothShapes", 1) != 0;
     g->shading = number(L"Visuals", L"CharacterShading", 100);
     g->sharpness = number(L"Visuals", L"TextureSharpness", 100);
     g->backups.clear();
@@ -265,6 +269,14 @@ void activate(ItemId id) {
         break;
     case ITEM_SHADING: set_amount(&g->shading, L"CharacterShading", g->shading >= 150 ? 0 : g->shading + 10); break;
     case ITEM_SHARP: set_amount(&g->sharpness, L"TextureSharpness", g->sharpness >= 150 ? 0 : g->sharpness + 10); break;
+    case ITEM_ROUND:
+        g->round = !g->round;
+        ini_save(L"Visuals", L"SmoothShapes", g->round);
+        break;
+    case ITEM_MOUTHS:  // Without the fix there is nothing to choose until the next launch.
+        g->shared->fix_lips = g->shared->fix_lips == 1 ? 2 : 1;
+        ini_save(L"Story", L"FixLips", g->shared->fix_lips);
+        break;
     case ITEM_MAPS:
         g->shared->skip_maps = !g->shared->skip_maps;
         ini_save(L"Story", L"SkipMapWalks", g->shared->skip_maps);
@@ -535,7 +547,7 @@ void draw(Graphics &gr) {
     }
 
     // Options sit at the bottom, or follow a guide too long to leave room for them.
-    p.y = std::max(p.y, g->height - 628 * s - g->scroll);
+    p.y = std::max(p.y, g->height - 720 * s - g->scroll);
     float half = (p.w - 10 * s) / 2, top = p.y - 6 * s;
     p.y += p.text(L"Text speed", 18, white, true) + 4 * s;
     p.y += p.text(g->speed ? std::to_wstring(g->speed) + L"% of the game's speed" : L"Instant", 16, dim) + 10 * s;
@@ -556,6 +568,12 @@ void draw(Graphics &gr) {
         p.button(ITEM_SHADING, L"Character shading: " + std::to_wstring(g->shading) + L"%", 0, p.w);
         p.y += 46 * s;
         p.button(ITEM_SHARP, L"Sharpness: " + std::to_wstring(g->sharpness) + L"%", 0, p.w);
+        p.y += 46 * s;
+        p.button(ITEM_ROUND, wstring(L"Rounder characters: ") + (g->round ? L"On" : L"Off"), 0, p.w, g->round);
+        p.y += 46 * s;
+    }
+    if (g->shared->fix_lips) {
+        p.button(ITEM_MOUTHS, wstring(L"Mouths between lines: ") + (g->shared->fix_lips == 1 ? L"As acted" : L"Relaxed"), 0, p.w);
         p.y += 46 * s;
     }
     p.button(ITEM_MAPS, wstring(L"Skip map walks: ") + (g->shared->skip_maps ? L"On" : L"Off"), 0, p.w, g->shared->skip_maps);
@@ -616,15 +634,9 @@ bool find_area(RECT *out) {
     return IntersectRect(out, &rc, &display.rcMonitor);
 }
 
-void render() {
+// Puts a picture of the given size on screen, painted by `paint`.
+template <class Paint> void show(int x, int y, int w, int h, Paint paint) {
     if (IsIconic(g->wnd)) ShowWindow(g->wnd, SW_SHOWNOACTIVATE);  // "Show desktop" minimizes it.
-    int full = g->area.right - g->area.left, h = g->area.bottom - g->area.top;
-    if (h < 100) return;
-    float size = g->text_size / 100.f, w100 = std::max(320.f, full * 0.26f);
-    int w = std::min(full, (int)(w100 * size));
-    g->width = w; g->height = h;
-    g->scale = std::min(std::min(h / 1080.f, w100 / 460.f) * size, w / 460.f);
-
     HDC screen = GetDC(NULL), mem = CreateCompatibleDC(screen);
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof bi.bmiHeader;
@@ -637,12 +649,10 @@ void render() {
         {
             Bitmap canvas(w, h, w * 4, PixelFormat32bppPARGB, (BYTE *)bits);
             Graphics gr(&canvas);
-            draw(gr);
-            bool again = fix_selection();
-            if (reveal_selection() || again) draw(gr);
+            paint(gr);
             gr.Flush(FlushIntentionSync);
         }
-        POINT pos = {g->area.right - w, g->area.top}, zero = {0, 0};
+        POINT pos = {x, y}, zero = {0, 0};
         SIZE size = {w, h};
         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
         UpdateLayeredWindow(g->wnd, screen, &pos, &size, mem, &zero, 0, &blend, ULW_ALPHA);
@@ -652,6 +662,38 @@ void render() {
     DeleteDC(mem);
     ReleaseDC(NULL, screen);
     SetWindowPos(g->wnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+void render() {
+    int full = g->area.right - g->area.left, h = g->area.bottom - g->area.top;
+    if (h < 100) return;
+    float size = g->text_size / 100.f, w100 = std::max(320.f, full * 0.26f);
+    int w = std::min(full, (int)(w100 * size));
+    g->width = w; g->height = h;
+    g->scale = std::min(std::min(h / 1080.f, w100 / 460.f) * size, w / 460.f);
+    show(g->area.right - w, g->area.top, w, h, [](Graphics &gr) {
+        draw(gr);
+        bool again = fix_selection();
+        if (reveal_selection() || again) draw(gr);
+    });
+}
+
+// A small note in the corner while the combination is being held.
+void render_hint() {
+    int area_h = g->area.bottom - g->area.top;
+    if (area_h < 100) return;
+    float s = area_h / 1080.f * g->text_size / 100.f;
+    int w = (int)(330 * s), h = (int)(76 * s), gap = (int)(24 * s);
+    show(g->area.right - w - gap, g->area.top + gap, w, h, [=](Graphics &gr) {
+        const Color white(255, 240, 244, 248), accent(255, 92, 214, 214), dim(255, 60, 70, 82);
+        gr.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        gr.Clear(Color(236, 16, 20, 26));
+        Painter p{gr, s, 18 * s, w - 36 * s, 12 * s};
+        p.text(L"Keep holding for the guide", 18, white);
+        SolidBrush rest(dim), done(accent);
+        gr.FillRectangle(&rest, 18 * s, 54 * s, w - 36 * s, 6 * s);
+        gr.FillRectangle(&done, 18 * s, 54 * s, (w - 36 * s) * std::min(100, g->hint) / 100, 6 * s);
+    });
 }
 
 LRESULT CALLBACK wnd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
@@ -690,6 +732,10 @@ Pad read_pads(DWORD now) {
         all.left_y = stronger(p.left_y, all.left_y);
         all.right_y = stronger(p.right_y, all.right_y);
     }
+    HidPad direct = read_hid_pads();
+    all.buttons |= direct.buttons;
+    all.left_y = stronger(direct.left_y, all.left_y);
+    all.right_y = stronger(direct.right_y, all.right_y);
     return all;
 }
 
@@ -724,8 +770,11 @@ enum { GO_UP = 1, GO_DOWN = 2, GO_LEFT = 4, GO_RIGHT = 8, GO_SELECT = 16, GO_BAC
 // The combination: held it opens the panel, tapped it closes or returns to it.
 void poll_combo(bool keys, bool pad, DWORD now) {
     static bool was_down = false, used = false;
-    static DWORD since = 0;
+    static DWORD since = 0, last = 0;
     bool combo = keys || pad;
+    // Sticks are hard to keep pressed for seconds, so a short slip doesn't count.
+    if (combo) last = now;
+    else if (was_down && !used && now - last < 300) combo = true;
     if (combo && !was_down) {
         since = now;
         used = g->open;
@@ -737,6 +786,11 @@ void poll_combo(bool keys, bool pad, DWORD now) {
         set_open(true);
         set_controller(pad);
     }
+    // Show that the combination was noticed, once it is clearly being held.
+    int held = combo && !used && !g->open ? (int)(now - since) : 0;
+    int hint = held >= 400 && g->hold_ms > 800 ? std::max(1, held * 100 / g->hold_ms) : 0;
+    if (hint && !g->hint) log_line(L"Holding to open the panel (%ls)", pad ? L"controller" : L"keyboard");
+    if (hint != g->hint) { g->hint = hint; g->dirty = true; }
     was_down = combo;
 }
 
@@ -848,6 +902,7 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
     o.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                             wc.lpszClassName, L"VLR Story Mode", WS_POPUP, 0, 0, 1, 1, NULL, NULL, wc.hInstance, NULL);
 
+    watch_hid_pads();
     bool hidden = false;
     while (WaitForSingleObject(game, 0) == WAIT_TIMEOUT) {
         MsgWaitForMultipleObjects(1, &game, FALSE, 16, QS_ALLINPUT);
@@ -857,7 +912,14 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
         read_state();
         poll_input();
         DWORD now = GetTickCount();
-        if (!o.open) { shared->panel_in_use = 0; share_panel(false); continue; }
+        if (!o.open) {
+            static bool noted = false;
+            shared->panel_in_use = 0;
+            share_panel(false);
+            if (o.hint && o.dirty && find_area(&o.area)) { o.dirty = false; render_hint(); noted = true; }
+            else if (!o.hint && noted) { noted = false; ShowWindow(o.wnd, SW_HIDE); }
+            continue;
+        }
         DWORD pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), &pid);
         bool hide = pid != o.pid && pid != GetCurrentProcessId();

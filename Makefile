@@ -12,18 +12,19 @@ build:
 build/guide_text.h: launcher/guide.txt | build
 	{ echo 'static const char GUIDE_TEXT[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' $<; echo ';'; } > $@
 
-build/VLRLauncher.exe: launcher/main.c launcher/overlay.cpp launcher/guide.cpp launcher/guide.h build/guide_text.h launcher/common.h plugin/shared.h launcher/VLRLauncher.ini | build
+build/VLRLauncher.exe: launcher/main.c launcher/hidpads.c launcher/hidpads.h launcher/overlay.cpp launcher/guide.cpp launcher/guide.h build/guide_text.h launcher/common.h plugin/shared.h launcher/VLRLauncher.ini | build
 	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -c -o build/main.o launcher/main.c
+	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -c -o build/hidpads.o launcher/hidpads.c
 	$(CXX) $(CXXFLAGS) -c -o build/overlay.o launcher/overlay.cpp
 	$(CXX) $(CXXFLAGS) -Ibuild -c -o build/guide.o launcher/guide.cpp
-	$(CXX) -municode -mwindows -static -o $@ build/main.o build/overlay.o build/guide.o -lgdiplus -lshell32 -lole32 -lgdi32
+	$(CXX) -municode -mwindows -static -o $@ build/main.o build/hidpads.o build/overlay.o build/guide.o -lgdiplus -lshell32 -lole32 -lgdi32 -lhid -lsetupapi
 	cp launcher/VLRLauncher.ini build/
 
 build/story_lua.h: plugin/story.lua | build
 	{ echo 'static const char STORY_LUA[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' $<; echo ';'; } > $@
 
-build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/visuals.c plugin/visuals.h plugin/lips.c plugin/lips.h plugin/textures.c plugin/textures.h plugin/scene.c plugin/scene.h plugin/shared.h build/story_lua.h
-	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c plugin/visuals.c plugin/lips.c plugin/textures.c plugin/scene.c $(MINHOOK) -lwinmm -lole32 -lwindowscodecs
+build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/visuals.c plugin/visuals.h plugin/lips.c plugin/lips.h plugin/textures.c plugin/textures.h plugin/scene.c plugin/shapes.c plugin/scene.h plugin/shapes.h plugin/shared.h build/story_lua.h
+	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c plugin/visuals.c plugin/lips.c plugin/textures.c plugin/scene.c plugin/shapes.c $(MINHOOK) -lwinmm -lole32 -lwindowscodecs
 
 # Stand-in game for testing under Wine. LUA_SRC is a Lua 5.1 source folder.
 build/fake/ze2.exe: $(wildcard tests/*) | build

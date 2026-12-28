@@ -389,7 +389,7 @@ static BOOL run_and_wait(const wchar_t *exe, const wchar_t *args, const wchar_t 
             shared->autoload_slot = slot;
             shared->skip_maps = GetPrivateProfileIntW(L"Story", L"SkipMapWalks", 1, own_ini) != 0;
             shared->skip_seen = GetPrivateProfileIntW(L"Story", L"FastForwardSeen", 0, own_ini) != 0;
-            shared->fix_lips = GetPrivateProfileIntW(L"Story", L"FixLips", 1, own_ini) != 0;
+            shared->fix_lips = GetPrivateProfileIntW(L"Story", L"FixLips", 1, own_ini);
             shared->magic = VLRSM_MAGIC;
             loaded = load_plugin(pi.hProcess, plugin);
         }

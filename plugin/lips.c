@@ -29,10 +29,13 @@ static void add_key(DWORD *anim, float time, float weight) {
     insert_at(third, &unknown, third->size);
 }
 
+// 2 keeps the Steam version's own habit: the neutral mouth stays on after a line.
+static const volatile LONG *chosen;
+
 // The neutral mouth fades in at the start...
 static void __stdcall __attribute__((used)) start_keys(DWORD *anim) __asm__("lips_start_keys");
 static void __stdcall start_keys(DWORD *anim) {
-    if (!anim) return;
+    if (!anim || *chosen == 2) return;
     weights(anim)->values[0] = 0;
     add_key(anim, 0.07f, 1);
 }
@@ -40,7 +43,7 @@ static void __stdcall start_keys(DWORD *anim) {
 // ...and out at the end.
 static void __stdcall __attribute__((used)) end_keys(DWORD *anim, float *end) __asm__("lips_end_keys");
 static void __stdcall end_keys(DWORD *anim, float *end) {
-    if (!anim || !end) return;
+    if (!anim || !end || *chosen == 2) return;
     if (*end - 0.1f < 1e-5f) {  // Nothing is said.
         KeyList *w = weights(anim);
         w->values[w->size - 1] = 0;
@@ -139,7 +142,7 @@ static BOOL jump(uint8_t *from, void (*to)(void), size_t length) {
     return TRUE;
 }
 
-void fix_lips(uint8_t *text, size_t size, void (*log)(const char *fmt, ...)) {
+void fix_lips(uint8_t *text, size_t size, const volatile LONG *mode, void (*log)(const char *fmt, ...)) {
     static const struct { const char *code; size_t n; } wanted[] = {
         {"\x33\xC9\x33\xFF\x89\x4D\x9C", 7},
         {"\x8B\x8D\x4C\xFF\xFF\xFF\x83\xEC\x08", 9},
@@ -148,6 +151,7 @@ void fix_lips(uint8_t *text, size_t size, void (*log)(const char *fmt, ...)) {
         {"\x8B\x8D\x74\xFF\xFF\xFF\x83\xEC\x08", 9},
     };
     uint8_t *at[5];
+    chosen = mode;
     for (int i = 0; i < 5; i++) {
         at[i] = find_once(text, size, wanted[i].code, wanted[i].n);
         if (!at[i]) { log("lips: place %d not found, left alone", i); return; }

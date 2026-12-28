@@ -25,7 +25,7 @@ typedef struct {
     volatile LONG solve;          // 1 or 2 to solve the open puzzle with that answer; the plugin clears it.
     volatile LONG skip_maps;      // 1 to cut the walks across the map short.
     volatile LONG skip_seen;      // 1 to fast-forward by itself where the game allows it.
-    volatile LONG fix_lips;       // Read once, at the start.
+    volatile LONG fix_lips;       // 1: after a line, mouths return to the pose's expression. 2: they relax. 0 at the start: no fix.
     volatile RECT panel;          // Where the panel is on screen; empty while it is closed.
     volatile LONG keys[4];        // The guide's key combination, main key last.
     // Plugin to launcher.
