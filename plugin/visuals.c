@@ -12,6 +12,7 @@
 #include <string.h>
 #include <windows.h>
 #include "../third_party/minhook/include/MinHook.h"
+#include "scene.h"
 #include "textures.h"
 #include "visuals.h"
 
@@ -20,6 +21,8 @@ typedef void (WINAPI *attach_fn)(unsigned program, unsigned shader);
 typedef void (WINAPI *use_fn)(unsigned program);
 typedef int (WINAPI *location_fn)(unsigned program, const char *name);
 typedef void (WINAPI *uniform_fn)(int location, int count, const float *values);
+typedef void (WINAPI *number_fn)(int location, int value);
+typedef void (WINAPI *clear_fn)(unsigned what);
 typedef void (WINAPI *info_fn)(unsigned shader, unsigned name, int *value);
 typedef void (WINAPI *text_fn)(unsigned shader, int size, int *length, char *text);
 
@@ -31,10 +34,17 @@ static int dumped;
 static source_fn real_source[2];
 static attach_fn real_attach[2];
 static use_fn real_use[2];
+static number_fn real_number[2];
+static clear_fn real_clear;
 static PROC (WINAPI *real_get_proc)(const char *name);
 // The game's programs for 3D models and for pictures, in the order they were made.
 static struct { unsigned shader, program; int location; } ours[2];
 static uniform_fn set_uniform;
+static int skin_location = -1;  // Where the game tells the program for 3D models that one is a character.
+static unsigned skin_program;
+static BOOL model_program;      // The program for 3D models is in use.
+static BOOL new_picture;        // Nothing but scenery has been drawn since the screen was cleared.
+static float scene_match = 1;
 
 // Settings in the order the shader reads them; see SETTINGS_DECL.
 enum { TUNE = 16 };
@@ -47,7 +57,7 @@ static const float DEFAULTS[TUNE] = {
 static float tune[TUNE];  // Filled by improve_visuals, so a missing ini still gives the defaults.
 static BOOL enabled = TRUE;
 
-#define SETTINGS_DECL "\nuniform vec4 vlrTune[4];\n"
+#define SETTINGS_DECL "\nuniform vec4 vlrTune[5];\n"
 
 static const char VERTEX_DECL[] = SETTINGS_DECL
     "out vec3 vlrNormal;\nout vec3 vlrEye;\nflat out float vlrSkin;\n";
@@ -139,11 +149,14 @@ static const char FRAGMENT_CODE[] =
     "  float shade = clamp(1.0 - light, 0.0, 1.0);\n"
     "  light = mix(light, 1.0 - shade * 0.6 + max(light - 1.0, 0.0) * 0.5, skin);\n"
     "  vec3 tint = mix(vec3(1.0), vec3(1.02, 0.99, 0.965), skin * clamp(shade * 2.5, 0.0, 1.0));\n"
+    // Shaded parts take on a little of the room's colour, and so does the light along the edges.
+    "  vec3 room = mix(vec3(1.0), vlrTune[4].rgb, vlrTune[4].a * vlrSkin);\n"
+    "  tint *= mix(vec3(1.0), room, clamp(shade * 2.0, 0.0, 1.0) * mix(0.7, 0.3, skin));\n"
     "  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);\n"
     "  float rim = fres * smoothstep(-0.3, 0.9, N.y) * vlrTune[0].w * (1.0 - 0.6 * skin);\n"
     "  float spec = pow(max(dot(B, normalize(L + V)), 0.0), vlrTune[1].y) * vlrTune[1].x * key;\n"
     "  vec3 lit = base * light * tint;\n"
-    "  lit += (rim + spec) * mix(vec3(dot(base, vec3(0.3, 0.59, 0.11))), base, 0.5);\n"
+    "  lit += (rim * room + spec) * mix(vec3(dot(base, vec3(0.3, 0.59, 0.11))), base, 0.5);\n"
     // Roll off softly instead of clipping, and keep the hue while doing so.
     "  float top = max(lit.r, max(lit.g, max(lit.b, 1e-4))), knee = min(0.995, max(vlrTune[3].z, max(base.r, max(base.g, base.b))));\n"
     "  if (top > knee) lit *= (knee + (1.0 - knee) * (1.0 - exp((knee - top) / (1.0 - knee)))) / top;\n"
@@ -293,6 +306,7 @@ static void read_settings(void) {
     float depth = GetPrivateProfileIntA("Visuals", "CharacterShading", 100, ini) / 100.0f;
     tune[1] *= depth; tune[3] *= depth; tune[4] *= depth; tune[6] *= depth;
     tune[11] = 1 + (tune[11] - 1) * (depth < 1 ? depth : 1);
+    scene_match = GetPrivateProfileIntA("Visuals", "SceneLight", 100, ini) / 100.0f;
     tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
 }
 
@@ -300,6 +314,7 @@ static void use_common(use_fn real_use, unsigned program) {
     static DWORD last;
     static BOOL held;
     real_use(program);
+    model_program = FALSE;
     int i = 0;
     while (i < 2 && (!program || program != ours[i].program)) i++;
     if (i == 2) return;
@@ -321,14 +336,38 @@ static void use_common(use_fn real_use, unsigned program) {
         location_fn find = (location_fn)(void *)real_get_proc("glGetUniformLocation");
         set_uniform = (uniform_fn)(void *)real_get_proc("glUniform4fv");
         ours[i].location = find ? find(program, "vlrTune") : -1;
+        int skin = find ? find(program, "uSkinMesh") : -1;
+        if (skin >= 0) { skin_location = skin; skin_program = program; }
         say("program %u: settings at %d", program, ours[i].location);
     }
     if (!set_uniform || ours[i].location < 0) return;
     // Every time, because linking the program again would clear them.
-    float values[TUNE];
-    memcpy(values, tune, sizeof values);
+    float values[TUNE + 4];
+    memcpy(values, tune, sizeof tune);
     if (!enabled) values[0] = 0;
-    set_uniform(ours[i].location, 4, values);
+    const struct scene *s = scene_light();
+    float match = s->known ? scene_match : 0;
+    // The main light comes from the brighter side, and dark rooms give deeper shadows.
+    float side = s->balance * 5, sure = side < 0 ? -side : side;
+    if (sure > 1) { side /= sure; sure = 1; }
+    values[8] += (side * 0.7f - values[8]) * sure * (match < 1 ? match : 1);
+    values[1] *= 1 + (0.25f - 0.6f * (s->brightness < 0.6f ? s->brightness : 0.6f)) * match;
+    memcpy(values + TUNE, s->colour, sizeof s->colour);
+    values[TUNE + 3] = match;
+    set_uniform(ours[i].location, TUNE / 4 + 1, values);
+    model_program = program == skin_program;
+}
+
+static void number_common(number_fn real_number, int location, int value) {
+    if (new_picture && model_program && value > 0 && location == skin_location) {
+        if (look_at_scene((void *)real_get_proc)) new_picture = FALSE;
+    }
+    real_number(location, value);
+}
+
+static void WINAPI clear_hook(unsigned what) {
+    if (what & 0x4000) new_picture = TRUE;  // The colours, not just the depth.
+    real_clear(what);
 }
 
 static void WINAPI source_0(unsigned s, int n, const char **t, const int *l) { source_common(real_source[0], s, n, t, l); }
@@ -337,6 +376,8 @@ static void WINAPI attach_0(unsigned p, unsigned s) { attach_common(real_attach[
 static void WINAPI attach_1(unsigned p, unsigned s) { attach_common(real_attach[1], p, s); }
 static void WINAPI use_0(unsigned p) { use_common(real_use[0], p); }
 static void WINAPI use_1(unsigned p) { use_common(real_use[1], p); }
+static void WINAPI number_0(int l, int v) { number_common(real_number[0], l, v); }
+static void WINAPI number_1(int l, int v) { number_common(real_number[1], l, v); }
 
 static PROC WINAPI get_proc_hook(const char *name) {
     PROC p = real_get_proc(name);
@@ -348,6 +389,8 @@ static PROC WINAPI get_proc_hook(const char *name) {
         {"glAttachObjectARB", (void *)attach_1, (void **)&real_attach[1]},
         {"glUseProgram", (void *)use_0, (void **)&real_use[0]},
         {"glUseProgramObjectARB", (void *)use_1, (void **)&real_use[1]},
+        {"glUniform1i", (void *)number_0, (void **)&real_number[0]},
+        {"glUniform1iARB", (void *)number_1, (void **)&real_number[1]},
     };
     for (size_t i = 0; i < sizeof wanted / sizeof *wanted; i++)
         if (!strcmp(name, wanted[i].name)) {
@@ -373,7 +416,11 @@ void improve_visuals(HMODULE self, void (*log)(const char *fmt, ...)) {
     memcpy(tune, DEFAULTS, sizeof tune);
     read_settings();
     load_textures(self, log);
-    void *target = (void *)GetProcAddress(LoadLibraryA("opengl32.dll"), "wglGetProcAddress");
+    HMODULE gl = LoadLibraryA("opengl32.dll");
+    void *clear = (void *)GetProcAddress(gl, "glClear");
+    if (!clear || MH_CreateHook(clear, (void *)clear_hook, (void **)&real_clear) != MH_OK || MH_EnableHook(clear) != MH_OK)
+        log("visuals: the light can't follow the scene");
+    void *target = (void *)GetProcAddress(gl, "wglGetProcAddress");
     MH_STATUS s = target ? MH_CreateHook(target, (void *)get_proc_hook, (void **)&real_get_proc) : MH_ERROR_FUNCTION_NOT_FOUND;
     if (s == MH_OK) s = MH_EnableHook(target);
     log("visuals: %s", MH_StatusToString(s));

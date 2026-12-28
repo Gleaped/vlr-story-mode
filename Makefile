@@ -22,8 +22,8 @@ build/VLRLauncher.exe: launcher/main.c launcher/overlay.cpp launcher/guide.cpp l
 build/story_lua.h: plugin/story.lua | build
 	{ echo 'static const char STORY_LUA[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' $<; echo ';'; } > $@
 
-build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/visuals.c plugin/visuals.h plugin/lips.c plugin/lips.h plugin/textures.c plugin/textures.h plugin/shared.h build/story_lua.h
-	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c plugin/visuals.c plugin/lips.c plugin/textures.c $(MINHOOK) -lwinmm -lole32 -lwindowscodecs
+build/VLRStoryMode.dll: plugin/plugin.c plugin/pads.c plugin/pads.h plugin/visuals.c plugin/visuals.h plugin/lips.c plugin/lips.h plugin/textures.c plugin/textures.h plugin/scene.c plugin/scene.h plugin/shared.h build/story_lua.h
+	$(CC) $(CFLAGS) -Ibuild -shared -static -o $@ plugin/plugin.c plugin/pads.c plugin/visuals.c plugin/lips.c plugin/textures.c plugin/scene.c $(MINHOOK) -lwinmm -lole32 -lwindowscodecs
 
 # Stand-in game for testing under Wine. LUA_SRC is a Lua 5.1 source folder.
 build/fake/ze2.exe: $(wildcard tests/*) | build
