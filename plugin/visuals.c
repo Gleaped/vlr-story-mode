@@ -18,6 +18,7 @@
 #include "../third_party/minhook/include/MinHook.h"
 #include "scene.h"
 #include "contact.h"
+#include "highlights.h"
 #include "shapes.h"
 #include "textures.h"
 #include "visuals.h"
@@ -46,7 +47,8 @@ static PROC (WINAPI *real_get_proc)(const char *name);
 // The game's programs for 3D models and for pictures, in the order they were made.
 static struct { unsigned shader, program; int location; } ours[2];
 static uniform_fn set_uniform;
-static int skin_location = -1;  // Where the game tells the program for 3D models that one is a character.
+static int skin_location = -1, letters_location = -1, textured_location = -1;
+static BOOL textured, letters, models_waiting;  // Where the game tells the program for 3D models that one is a character.
 static unsigned skin_program;
 static BOOL model_program;      // The program for 3D models is in use.
 static BOOL new_picture;        // Nothing but scenery has been drawn since the screen was cleared.
@@ -439,6 +441,8 @@ static void read_settings(void) {
     scene_match = GetPrivateProfileIntA("Visuals", "SceneLight", 100, ini) / 100.0f;
     smooth_shapes = GetPrivateProfileIntA("Visuals", "SmoothShapes", 1, ini) != 0;
     contact = GetPrivateProfileIntA("Visuals", "ContactShadows", 100, ini) / 100.0f * 0.75f;
+    set_highlights(enabled ? GetPrivateProfileIntA("Visuals", "Highlights", 100, ini) / 100.0f : 0,
+                   GetPrivateProfileIntA("Visuals", "HighlightsWithoutHdr", 0, ini) != 0);
     tune[15] *= GetPrivateProfileIntA("Visuals", "SurfaceDetail", 100, ini) / 100.0f;
     tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
 }
@@ -471,7 +475,11 @@ static void use_common(use_fn real_use, unsigned program) {
     int i = 0;
     while (i < 2 && (!program || program != ours[i].program)) i++;
     // In rooms without characters, the scenery ends where the menus and text begin.
-    if (i < 2 && program != skin_program && models_drawn && !contact_done) add_contact_shadows();
+    if (i < 2 && program != skin_program && models_drawn) {
+        if (!contact_done) add_contact_shadows();
+        if (models_waiting) remember_scene(SCENE_ROOM);
+        models_waiting = FALSE;
+    }
     real_use(program);
     use_again = real_use;
     model_program = FALSE;
@@ -497,6 +505,10 @@ static void use_common(use_fn real_use, unsigned program) {
         ours[i].location = find ? find(program, "vlrTune") : -1;
         int skin = find ? find(program, "uSkinMesh") : -1;
         if (skin >= 0) { skin_location = skin; skin_program = program; }
+        else if (find) {
+            textured_location = find(program, "uUseTexture");
+            letters_location = find(program, "uUseTextureColor");
+        }
         say("program %u: settings at %d", program, ours[i].location);
     }
     if (!set_uniform || ours[i].location < 0) return;
@@ -525,6 +537,8 @@ static void number_common(number_fn real_number, int location, int value) {
         if (look_at_scene((void *)real_get_proc)) new_picture = FALSE;
     }
     if (model_program && location == skin_location) skinned = value > 0;
+    if (!model_program && location == textured_location) textured = value > 0;
+    if (!model_program && location == letters_location) letters = value <= 0;
     real_number(location, value);
 }
 
@@ -537,7 +551,11 @@ static void WINAPI clear_hook(unsigned what) {
 // Some parts of a character, such as hair, don't bend with the body. The game draws those
 // like furniture; only their texture tells them apart.
 static void before_draw(void) {
-    if (!model_program) return;
+    if (!model_program) {
+        // Letters use only the shape of their texture. Everything before them is scene.
+        if (textured && letters) remember_scene(SCENE_FLAT);
+        return;
+    }
     enum texture_kind kind = texture_kind();
     // Only the room gets contact shadows. On faces they would look like dirt.
     BOOL character = skinned || kind == TEXTURE_CHARACTER || kind == TEXTURE_EYE;
@@ -545,7 +563,8 @@ static void before_draw(void) {
         add_contact_shadows();
         use_again(skin_program);
     }
-    if (!character) models_drawn = TRUE;
+    if (character) remember_scene(SCENE_COMPLETE);
+    if (!character) models_drawn = models_waiting = TRUE;
     if (kind == kind_in_use) return;
     kind_in_use = kind;
     const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN, 0};
@@ -582,6 +601,7 @@ static PROC WINAPI get_proc_hook(const char *name) {
     PROC p = real_get_proc(name);
     if (!p || (ULONG_PTR)name < 0x10000) return p;
     textures_ready(real_get_proc);
+    highlights_ready((void *)real_get_proc, say);
     static const struct { const char *name; void *ours, **real; } wanted[] = {
         {"glShaderSource", (void *)source_0, (void **)&real_source[0]},
         {"glShaderSourceARB", (void *)source_1, (void **)&real_source[1]},
