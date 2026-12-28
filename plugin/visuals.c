@@ -191,18 +191,22 @@ static const char FRAGMENT_DECL[] = SHAPED SETTINGS_DECL
     " if (min(size.x, size.y) < 512.0) return 0.0;\n"
     " size *= 0.25;\n"  // The larger textures are four times the game's own.
     " vec2 p = uv * size, dx = dFdx(p), dy = dFdy(p);\n"
-    " float across = length(dx), down = length(dy), rate = sqrt(max(across, down) * sqrt(across * down)), rough = 0.0;\n"
+    " float across = length(dx), down = length(dy), rate = sqrt(max(across, down) * sqrt(across * down));\n"
+    // The calmest spots nearby decide, so arrows, stripes and lettering don't count as rough.
+    " vec4 near;\n"
     " for (int i = 0; i < 4; i++) {\n"
     "  vec2 at = uv + vec2((i & 1) * 2 - 1, (i & 2) - 1) * 5.0 / size;\n"
-    "  rough += dot(abs(textureLod(t, at, 2.0).rgb - textureLod(t, at, 5.0).rgb), vec3(0.0833));\n"
+    "  near[i] = dot(abs(textureLod(t, at, 2.0).rgb - textureLod(t, at, 4.0).rgb), vec3(0.3333));\n"
     " }\n"
+    " near = vec4(min(near.xy, near.zw), max(near.xy, near.zw));\n"
+    " float rough = min(max(near.x, near.y), min(near.z, near.w));\n"  // The second smallest, or close to it.
     " float sum = 0.0, cell = 3.1, share = 0.8;\n"
     " for (int i = 0; i < 5; i++) {\n"
     "  float seen = 1.0 - smoothstep(0.3, 0.8, rate / cell);\n"
     "  if (seen > 0.0) sum += seen * share * vlrNoise(mat2(0.8, 0.6, -0.6, 0.8) * p / cell + float(i) * 17.3);\n"
     "  p = p.yx; cell *= 0.53; share *= 0.95;\n"
     " }\n"
-    " return sum * smoothstep(0.004, 0.03, rough);\n"
+    " return sum * smoothstep(0.003, 0.012, rough);\n"
     "}\n";
 
 // Menus and text are drawn from small textures, which stay as they are.
@@ -214,7 +218,7 @@ static const char PICTURE_DECL[] = SETTINGS_DECL TEXTURE_CODE
 
 static const char FRAGMENT_CODE[] =
     "\n{\n"
-    " if (vlrTune[0].x * vlrTune[3].w > 0.0 && vlrSkin < 0.5 && vlrTune[5].z < 0.5)\n"
+    " if (vlrTune[0].x * vlrTune[3].w > 0.0 && vlrSkin < 0.5 && vlrTune[5].z < 0.5 && vlrTune[5].w < 0.5)\n"
     "  outColor.rgb *= max(0.0, 1.0 + vlrTune[3].w * vlrGrain(uTextureUnit, varTexCoord0.xy));\n"
     " float amount = vlrTune[0].x * mix(vlrTune[3].y, 1.0, vlrSkin);\n"
     " if (amount > 0.0 && dot(vlrNormal, vlrNormal) > 1e-6) {\n"
@@ -567,14 +571,14 @@ static void before_draw(void) {
     if (!character) models_drawn = models_waiting = TRUE;
     if (kind == kind_in_use) return;
     kind_in_use = kind;
-    const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN, 0};
+    const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN && kind != TEXTURE_PRINTED, kind == TEXTURE_PRINTED};
     set_uniform(extra_location, 1, values);
 }
 
 static void WINAPI elements_hook(unsigned mode, int count, unsigned type, const void *indices) {
     before_draw();
     struct shape was;
-    BOOL shaped = model_program && enabled && smooth_shapes > 0 && kind_in_use != TEXTURE_PLAIN &&
+    BOOL shaped = model_program && enabled && smooth_shapes > 0 && kind_in_use != TEXTURE_PLAIN && kind_in_use != TEXTURE_PRINTED &&
                   prepare_shape((void *)real_get_proc, mode, count, type, indices, &was);
     real_elements(mode, count, type, indices);
     if (shaped) finish_shape(&was);

@@ -2,16 +2,17 @@
 
     python upscale_models.py <realesr-general-x4v3.pth> <folder of textures> <output folder>
 
-Works like upscale.py: an AI model draws finer edges, then every group of 4x4 pixels is
-corrected until its average is the original pixel again, so nothing drifts. Rough surfaces
-such as concrete also get grain in the finest detail, as strong as the texture's own and
-nothing on average. Lettering, edges and smooth areas get none.
+An AI model draws finer edges, then the result is corrected so that groups of 4x4 pixels
+average to the original pixel again and nothing drifts. Rough surfaces such as concrete also
+get grain in the finest detail, as strong as the texture's own and nothing on average.
+Lettering, edges and smooth areas get none.
 
 Copy the .pack files to the Textures folder next to VLRStoryMode.dll. The originals come from
 the game: with a folder named save-originals next to the plugin, all textures you come across
 are saved to it. Move those of characters to a subfolder named "characters", and their eyes
 and eyelashes to one named "eyes": characters get no grain, and the plugin rounds off and
-lights every part it knows to be theirs.
+lights every part it knows to be theirs. Textures in one named "round" are rounded off too, and
+those in one named "printed" (doors with arrows, signs, screens) get none of the plugin's grain.
 
 Needs numpy, pillow, onnx, onnxruntime and etcpak. A large set takes hours without a
 graphics card. Pictures made earlier are kept, so the script can be run again.
@@ -20,7 +21,6 @@ import pathlib
 import struct
 import sys
 
-import etcpak
 import numpy as np
 from PIL import Image
 
@@ -28,8 +28,10 @@ import upscale
 
 SCALE, BORDER, TILE = 4, 16, 256
 PACK_SIZE = 24 << 20
+LIGHT = np.array([0.3, 0.59, 0.11], np.float32)
+MAX_STRAY = 14.0 # Average difference from a plain enlargement in the worst 64x64 area.
 GRAIN = 1.3  # How strong the added grain is next to the texture's own.
-KINDS = {"characters": 1, "eyes": 2, "round": 3}
+KINDS = {"characters": 1, "eyes": 2, "round": 3, "printed": 4}
 
 
 def repeats(a, axis):
@@ -52,15 +54,11 @@ def shrink(a):
     return a.reshape(h // SCALE, SCALE, w // SCALE, SCALE, -1).mean((1, 3))
 
 
-def enlarge(a, border, wrap):
+def enlarge(a, border, wrap, how=Image.Resampling.BICUBIC):
     a = pad(a, border, wrap)
     size = (a.shape[1] * SCALE, a.shape[0] * SCALE)
-    big = np.stack([np.asarray(Image.fromarray(a[..., c]).resize(size, Image.Resampling.BICUBIC)) for c in range(a.shape[2])], -1)
+    big = np.stack([np.asarray(Image.fromarray(a[..., c]).resize(size, how)) for c in range(a.shape[2])], -1)
     return big[border * SCALE:-border * SCALE, border * SCALE:-border * SCALE]
-
-
-def spread(a):
-    return a.repeat(SCALE, 0).repeat(SCALE, 1)
 
 
 def redraw(session, a, wrap):
@@ -76,74 +74,96 @@ def redraw(session, a, wrap):
     return out
 
 
-def settle(big, original, low, high):
-    """Shifts groups until they average to the original, within limits that prevent halos."""
-    low, high = spread(low), spread(high)
-    for _ in range(40):
-        big = np.clip(big, low, high)
-        off = original - shrink(big)
-        if np.abs(off).max() < 0.02:
-            break
-        big = big + spread(off)
-    return np.clip(big, low, high)
-
-
-def match(big, original, wrap):
-    around = pad(original, 1, wrap)
-    h, w = original.shape[:2]
-    around = np.stack([around[y:y + h, x:x + w] for y in range(3) for x in range(3)])
-    for _ in range(3):
-        big = big + enlarge(original - shrink(big), 4, wrap)
-    return settle(big, original, around.min(0), around.max(0))
-
-
-def blur(a, radius, mode):
+def blur(a, radius, wrap):
     size = 2 * radius + 1
-    p = np.pad(a.astype(np.float64), radius, mode)
+    p = pad(a[..., None].astype(np.float64), radius, wrap)[..., 0]
     p = np.pad(p.cumsum(0).cumsum(1), ((1, 0), (1, 0)))
     return ((p[size:, size:] - p[:-size, size:] - p[size:, :-size] + p[:-size, :-size]) / size ** 2).astype(np.float32)
 
 
+def find_lines(original, wrap):
+    """1 along clear lines and edges such as arrows and lettering, 0 in smooth or speckled areas."""
+    light = pad((original @ LIGHT)[..., None], 1, wrap)[..., 0]
+    across, down = (light[1:-1, 2:] - light[1:-1, :-2]) / 2, (light[2:, 1:-1] - light[:-2, 1:-1]) / 2
+    xx, yy, xy = (blur(blur(a, 1, wrap), 2, wrap) for a in (across * across, down * down, across * down))
+    strength = np.maximum(xx + yy, 0)
+    one_way = np.sqrt((xx - yy) ** 2 + 4 * xy * xy) / (strength + 1e-3)
+    lines = np.clip((one_way - 0.35) / 0.35, 0, 1) * np.clip((np.sqrt(strength) - 8) / 8, 0, 1)
+    around = pad(lines[..., None], 1, wrap)[..., 0]
+    h, w = lines.shape
+    return blur(np.max([around[y:y + h, x:x + w] for y in range(3) for x in range(3)], 0), 1, wrap)[..., None]
+
+
+def limits(original, wrap):
+    """The darkest and brightest nearby. They change gradually, so they leave no steps."""
+    h, w = original.shape[:2]
+    around = pad(original, 2, wrap)
+    around = np.stack([around[y:y + h, x:x + w] for y in range(5) for x in range(5)])
+    return (enlarge(a, 4, wrap, Image.Resampling.BILINEAR) for a in (around.min(0), around.max(0)))
+
+
+def soften(a, wrap):
+    a = pad(a, 1, wrap)
+    a = (a[:-2] + 2 * a[1:-1] + a[2:]) / 4
+    return (a[:, :-2] + 2 * a[:, 1:-1] + a[:, 2:]) / 4
+
+
+def match(big, original, lines, wrap):
+    """Brings the average of each group back to the original pixel. Next to lines it is only
+    the average over a few pixels that counts: an exact match would give them saw-tooth edges."""
+    low, high = limits(original, wrap)
+    for _ in range(2):
+        off = original - shrink(big)
+        off += (soften(off, wrap) - off) * lines
+        big = np.clip(big + enlarge(off, 4, wrap), low, high)
+    return big
+
+
 def grain(original, wrap, seed):
-    mode = "wrap" if all(wrap) else "edge"
-    light = original @ np.array([0.3, 0.59, 0.11], np.float32)
-    rough = blur(np.abs(light - blur(light, 1, mode)), 2, mode)
+    light = original @ LIGHT
+    rough = blur(np.abs(light - blur(light, 1, wrap)), 2, wrap)
     # The calmest spot nearby decides, so edges and lettering don't count as rough.
     rough = np.minimum.reduce([np.roll(rough, (y, x), (0, 1)) for y in (-3, 0, 3) for x in (-3, 0, 3)])
-    rough = np.minimum(blur(rough, 2, mode) * GRAIN, 9)
+    rough = np.minimum(blur(rough, 2, wrap) * GRAIN, 9)
     random, (h, w) = np.random.default_rng(seed), light.shape
     fine = random.standard_normal((h * 4, w * 4)).astype(np.float32)
     fine = (fine + np.roll(fine, 1, 0) + np.roll(fine, 1, 1) + np.roll(fine, (1, 1), (0, 1))) / 2
     noise = 0.6 * fine + 0.8 * random.standard_normal((h * 2, w * 2)).astype(np.float32).repeat(2, 0).repeat(2, 1)
     noise = noise[..., None]
-    return (noise - spread(shrink(noise))) * spread(rough[..., None])
+    return (noise - shrink(noise).repeat(SCALE, 0).repeat(SCALE, 1)) * enlarge(rough[..., None], 4, wrap, Image.Resampling.BILINEAR)
 
 
-def whole(big):
-    """Rounds to whole numbers, passing what is lost on within each group so its average stays."""
-    h, w = big.shape[:2]
-    groups = big.reshape(h // SCALE, SCALE, w // SCALE, SCALE, -1).swapaxes(1, 2).reshape(h // SCALE, w // SCALE, SCALE ** 2, -1)
-    total = np.rint(groups.cumsum(2))
-    groups = np.clip(np.diff(total, axis=2, prepend=0), 0, 255)
-    return groups.reshape(h // SCALE, w // SCALE, SCALE, SCALE, -1).swapaxes(1, 2).reshape(h, w, -1).astype(np.uint8)
+def upscale_outline(session, alpha, wrap):
+    """See-through edges are redrawn as well, or they would keep the steps of the original."""
+    if alpha.min() == alpha.max():
+        return alpha.repeat(SCALE, 0).repeat(SCALE, 1)
+    drawn = redraw(session, alpha.repeat(3, 2), wrap).mean(-1, keepdims=True)
+    low, high = limits(alpha, wrap)
+    drawn = np.clip(drawn + enlarge(soften(alpha - shrink(drawn), wrap), 4, wrap), low, high)
+    return np.where(high - low < 2, np.clip(enlarge(alpha, BORDER, wrap), 0, 255), drawn)
 
 
-def upscale_texture(session, pixels, seed, with_grain):
+def upscale_texture(session, pixels, seed=0, with_grain=False, most=1.0):
+    """`most` is the model's largest share; the rest is a plain enlargement. In areas without
+    lines its share stays low, because it turns speckles into shapes that were never there."""
     original, alpha = pixels[..., :3].astype(np.float32), pixels[..., 3:].astype(np.float32)
     wrap = repeats(original, 0), repeats(original, 1)
-    drawn, plain = redraw(session, original, wrap), np.clip(enlarge(original, BORDER, wrap), 0, 255)
-    big, share = match(drawn, original, wrap), 1.0
-    while (stray := upscale.distance(big, plain)) > upscale.MAX_STRAY and share > 0.1:
-        share *= 0.95 * upscale.MAX_STRAY / stray
-        big = match(plain + (drawn - plain) * share, original, wrap)
+    lines, plain = find_lines(original, wrap), np.clip(enlarge(original, BORDER, wrap), 0, 255)
+    where = enlarge(lines, 4, wrap, Image.Resampling.BILINEAR)
+    drawn = plain + (redraw(session, original, wrap) - plain) * (0.4 + (most - 0.4) * where)
+    big, share = match(drawn, original, lines, wrap), 1.0
+    while (stray := upscale.distance(big, plain)) > MAX_STRAY and share > 0.1:
+        share *= 0.95 * MAX_STRAY / stray
+        big = match(plain + (drawn - plain) * share, original, lines, wrap)
     if with_grain:
-        big = settle(big + grain(original, wrap, seed), original, np.zeros_like(original), np.full_like(original, 255))
-    alpha = match(enlarge(alpha, BORDER, wrap), alpha, wrap)
-    return whole(np.concatenate([big, alpha], -1))
+        big = big + grain(original, wrap, seed) * (1 - where)
+    big = np.concatenate([big, upscale_outline(session, alpha, wrap)], -1)
+    return np.rint(np.clip(big, 0, 255)).astype(np.uint8)
 
 
 def blocks(picture):
     """The picture and all its smaller sizes in BC7."""
+    import etcpak  # Only needed here.
     out, levels, a = [], 0, picture.astype(np.float32)
     while True:
         h, w = a.shape[:2]

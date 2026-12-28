@@ -12,12 +12,13 @@ build:
 build/guide_text.h: launcher/guide.txt | build
 	{ echo 'static const char GUIDE_TEXT[] ='; sed 's/\\/\\\\/g; s/"/\\"/g; s/.*/"&\\n"/' $<; echo ';'; } > $@
 
-build/VLRLauncher.exe: launcher/main.c launcher/hidpads.c launcher/hidpads.h launcher/overlay.cpp launcher/guide.cpp launcher/guide.h build/guide_text.h launcher/common.h plugin/shared.h launcher/VLRLauncher.ini | build
+build/VLRLauncher.exe: launcher/main.c launcher/hidpads.c launcher/hidpads.h launcher/desktop.cpp launcher/overlay.cpp launcher/guide.cpp launcher/guide.h build/guide_text.h launcher/common.h plugin/shared.h launcher/VLRLauncher.ini | build
 	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -c -o build/main.o launcher/main.c
 	$(CC) $(CFLAGS) -DUNICODE -D_UNICODE -c -o build/hidpads.o launcher/hidpads.c
 	$(CXX) $(CXXFLAGS) -c -o build/overlay.o launcher/overlay.cpp
 	$(CXX) $(CXXFLAGS) -Ibuild -c -o build/guide.o launcher/guide.cpp
-	$(CXX) -municode -mwindows -static -o $@ build/main.o build/hidpads.o build/overlay.o build/guide.o -lgdiplus -lshell32 -lole32 -lgdi32 -lhid -lsetupapi
+	$(CXX) $(CXXFLAGS) -c -o build/desktop.o launcher/desktop.cpp
+	$(CXX) -municode -mwindows -static -o $@ build/main.o build/hidpads.o build/overlay.o build/guide.o build/desktop.o -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -lgdi32 -lhid -lsetupapi
 	cp launcher/VLRLauncher.ini build/
 
 build/story_lua.h: plugin/story.lua | build

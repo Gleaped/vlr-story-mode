@@ -10,7 +10,13 @@
 enum { SONY = 0x054C, DUALSENSE = 0x0CE6, DUALSENSE_EDGE = 0x0DF2, DS4 = 0x05C4, DS4_SLIM = 0x09CC, DS4_DONGLE = 0x0BA0 };
 enum { MOST = 4 };
 
-static struct { volatile LONG used, buttons, left_y, right_y, tick; wchar_t path[260]; WORD maker, product; } pads[MOST];
+typedef struct { volatile LONG used, buttons, left_y, right_y, tick; wchar_t path[260]; WORD maker, product; } HidSlot;
+// Steam hides controllers from every program it starts, and this launcher is one. So a second
+// copy of it, started by the desktop, looks for them as well and shares what it reads: [1].
+typedef struct { HidSlot by[2][MOST]; } SharedSlots;
+static SharedSlots alone, *slots = &alone;
+static HidSlot *pads = alone.by[0];
+static const wchar_t *reader = L"";
 
 static int stick(BYTE value) { return 32767 - value * 65534 / 255; }  // They count downwards.
 
@@ -68,13 +74,13 @@ static DWORD WINAPI follow(void *at) {
         DWORD length = caps.InputReportByteLength && caps.InputReportByteLength <= sizeof report ? caps.InputReportByteLength : sizeof report;
         while (ReadFile(pad, report, length, &size, NULL) && size) {
             BOOL known = pads[slot].maker == SONY ? decode(slot, report, size) : layout && decode_xbox(slot, (char *)report, size, layout);
-            if (!said) log_line(L"Controller %04x is being read directly, report %02x of %lu bytes%ls", pads[slot].product, report[0], size, known ? L"" : L" (unknown)");
+            if (!said) log_line(L"Controller %04x is being read directly%ls, report %02x of %lu bytes%ls", pads[slot].product, reader, report[0], size, known ? L"" : L" (unknown)");
             said = TRUE;
         }
         if (layout) HidD_FreePreparsedData(layout);
         CloseHandle(pad);
     } else {
-        log_line(L"Controller %04x can't be read directly (error %lu)", pads[slot].product, GetLastError());
+        log_line(L"Controller %04x can't be read directly%ls (error %lu)", pads[slot].product, reader, GetLastError());
         Sleep(60000);
     }
     pads[slot].buttons = 0;
@@ -127,19 +133,46 @@ static DWORD WINAPI look(void *unused) {
     return 0;
 }
 
+static void map_name(wchar_t *out, DWORD pid) { wsprintfW(out, L"Local\\VLRStoryMode_controllers_%lu", pid); }
+
 void watch_hid_pads(void) {
+    wchar_t name[64], own[MAX_PATH], args[64];
+    map_name(name, GetCurrentProcessId());
+    HANDLE map = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof *slots, name);
+    SharedSlots *view = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *slots) : NULL;
+    if (view) {
+        slots = view;
+        pads = view->by[0];
+        wsprintfW(args, READ_CONTROLLERS L" %lu", GetCurrentProcessId());
+        DWORD n = GetModuleFileNameW(NULL, own, MAX_PATH);
+        if (!n || n >= MAX_PATH || !run_from_desktop(own, args)) log_line(L"The separate controller reader could not be started");
+    }
     HANDLE t = CreateThread(NULL, 0, look, NULL, 0, NULL);
     if (t) CloseHandle(t);
+}
+
+void read_pads_for(DWORD launcher) {
+    wchar_t name[64];
+    map_name(name, launcher);
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, launcher), map = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name);
+    SharedSlots *view = map ? MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof *slots) : NULL;
+    if (!process || !view) return;
+    slots = view;
+    pads = view->by[1];
+    reader = L" outside Steam";
+    HANDLE t = CreateThread(NULL, 0, look, NULL, 0, NULL);
+    if (t) WaitForSingleObject(process, INFINITE);
 }
 
 HidPad read_hid_pads(void) {
     HidPad all = {0, 0, 0};
     DWORD now = GetTickCount();
-    for (int s = 0; s < MOST; s++) {
-        if (!pads[s].used || !pads[s].tick || (pads[s].maker == SONY && now - (DWORD)pads[s].tick > 500)) continue;  // Xbox ones only report changes.
-        all.buttons |= pads[s].buttons;
-        if (abs(pads[s].left_y) > abs(all.left_y)) all.left_y = pads[s].left_y;
-        if (abs(pads[s].right_y) > abs(all.right_y)) all.right_y = pads[s].right_y;
+    for (int i = 0; i < 2 * MOST; i++) {
+        HidSlot *pad = &slots->by[i / MOST][i % MOST];
+        if (!pad->used || !pad->tick || (pad->maker == SONY && now - (DWORD)pad->tick > 500)) continue;  // Xbox ones only report changes.
+        all.buttons |= pad->buttons;
+        if (abs(pad->left_y) > abs(all.left_y)) all.left_y = pad->left_y;
+        if (abs(pad->right_y) > abs(all.right_y)) all.right_y = pad->right_y;
     }
     return all;
 }

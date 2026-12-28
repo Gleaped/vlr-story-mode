@@ -242,7 +242,7 @@ static void read_pack(const char *name) {
         block b;
         for (uint32_t i = 0; i < head[1] && picture_count < MAX_PICTURES && fread(&b, sizeof b, 1, f) == 1; i++) {
             if (b.offset > length || b.size > length - b.offset || !b.levels || b.levels > 16) break;
-            pictures[picture_count++] = (picture){b.id, b.offset, b.size, pack_count, b.w, b.h, b.levels, b.kind & 3};
+            pictures[picture_count++] = (picture){b.id, b.offset, b.size, pack_count, b.w, b.h, b.levels, b.kind & 7};
             blocks_found++;
         }
     } else if (read && !memcmp(head, "VLRT", 4)) {

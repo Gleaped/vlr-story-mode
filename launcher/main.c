@@ -4,6 +4,7 @@
 // Steam expands %command% to the stock Launcher.exe, which tells us where the
 // game is and what to run when the player asks for the original selector.
 #include "common.h"
+#include "hidpads.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <stdarg.h>
@@ -434,6 +435,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
         join(data_dir, folder, L"\\VLRLauncher")) {
         CreateDirectoryW(data_dir, NULL);
         join(g_log_path, data_dir, L"\\launcher.log");
+    }
+    if (argv && argc == 3 && !lstrcmpW(argv[1], READ_CONTROLLERS)) {
+        read_pads_for(wcstoul(argv[2], NULL, 10));
+        return 0;
     }
     if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_PERSONAL, NULL, 0, folder)) &&
         join(settings_dir, folder, SETTINGS_SUBDIR)) {

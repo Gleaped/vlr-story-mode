@@ -47,7 +47,7 @@ While a controller is working the panel, its buttons don't reach the game. The m
 
 ### Streaming to another device
 
-The panel is an ordinary window over a borderless game, so hosts that capture the whole display (Sunshine, Apollo, Vibepollo) should include it. The game window is sized to the display at launch, so start the game from the stream if the host changes the resolution. Virtual Xbox and DualShock 4 controllers are both supported, and the panel reads controllers directly because Steam's official layout for this game leaves out L3 and R3, and **Guide size** makes the text larger on small screens. This hasn't been confirmed on a real stream yet.
+The panel is an ordinary window over a borderless game, so hosts that capture the whole display (Sunshine, Apollo, Vibepollo) should include it. The game window is sized to the display at launch, so start the game from the stream if the host changes the resolution. Virtual Xbox and DualShock 4 controllers are both supported, and the panel reads controllers directly because Steam's official layout for this game leaves out L3 and R3. Steam also hides controllers from programs it starts, so a second copy of the launcher, started by the desktop, does the reading. **Guide size** makes the text larger on small screens. This hasn't been confirmed on a real stream yet.
 
 Logs are in `%LOCALAPPDATA%\VLRLauncher`. If something goes wrong in the game, `UsePlugin=0` turns off everything except the launcher and backups.
 

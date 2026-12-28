@@ -58,10 +58,12 @@ static const char FRAGMENT[] =
     "  lamp = smoothstep(0.70, 0.95, light(s)) * smoothstep(0.12, 0.40, light(s) - around)\n"
     "       * (1.0 - smoothstep(0.02, 0.10, max(d.r, max(d.g, d.b))));\n"
     " }\n"
-    // Below 0.6 nothing changes. Above it, white comes down to 0.84 without a visible step.
-    " float m = max(c.r, max(c.g, c.b)), x = max(m - 0.6, 0.0) / 0.4;\n"
-    " float lower = (m - 0.16 * x * x) / max(m, 0.001);\n"
-    " gl_FragColor = vec4(c * mix(1.0, lower, (1.0 - lamp) * frame.z), 1.0);\n"
+    // Below 0.35 nothing changes. Above it brightness rises ever more slowly, so that white ends
+    // at 0.7, about 200 nits with Special K, while differences between bright tones stay visible.
+    " float m = max(c.r, max(c.g, c.b)), x = max(m - 0.35, 0.0) / 0.65;\n"
+    " float bend = 0.65 / (0.65 - 0.30 * frame.z * (1.0 - lamp)) - 1.0;\n"
+    " float lower = min(m, 0.35) + 0.65 * x / (1.0 + bend * x);\n"
+    " gl_FragColor = vec4(c * lower / max(m, 0.001), 1.0);\n"
     "}\n";
 
 static BOOL (WINAPI *real_swap)(HDC dc);
