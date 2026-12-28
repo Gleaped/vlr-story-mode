@@ -37,7 +37,7 @@ struct Overlay {
     HWND wnd = NULL, game_wnd = NULL;
     // With `controller` set, the pad works the panel instead of the game.
     bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
-    int speed = 100, text_size = 100, steps_shown = 1, width = 0, height = 0;
+    int speed = 100, text_size = 100, steps_shown = 1, steps_kept = 1, width = 0, height = 0;
     float scale = 1;
     bool picture = true;                     // The better picture, and its two amounts in percent.
     int shading = 100, sharpness = 100;
@@ -46,6 +46,7 @@ struct Overlay {
     int restore = -1;                        // Which of them to put back at the next launch, or -1.
     std::string state, room, puzzle;
     std::vector<Step> steps;
+    std::string step_key;  // Under which the step is remembered.
     std::vector<Item> items;  // In the order the D-pad visits them.
     ItemId selected = ITEM_NEXT;
     RectF slider;
@@ -123,6 +124,26 @@ BOOL CALLBACK find_window(HWND w, LPARAM) {
     return FALSE;
 }
 
+// The step each room's guide was on, so it is still there after the game has been closed.
+// Names hold the room and its codes, which differ between playthroughs.
+wstring progress_file() {
+    wchar_t folder[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
+    return n && n < MAX_PATH ? wstring(folder) + L"\\VLRLauncher\\guide-progress.ini" : L"";
+}
+
+void keep_step(const std::string &key) {
+    wstring file = progress_file();
+    if (key.empty() || file.empty() || g->steps_shown == g->steps_kept) return;
+    g->steps_kept = g->steps_shown;
+    WritePrivateProfileStringW(L"Steps", wstring(key.begin(), key.end()).c_str(), std::to_wstring(g->steps_shown).c_str(), file.c_str());
+}
+
+int kept_step(const std::string &key) {
+    wstring file = progress_file();
+    return key.empty() || file.empty() ? 1 : (int)GetPrivateProfileIntW(L"Steps", wstring(key.begin(), key.end()).c_str(), 1, file.c_str());
+}
+
 void update_steps() {
     // room|<id>|<exit code>|<file code>|<open puzzle>|<recent touches>
     std::vector<std::string> f;
@@ -136,14 +157,11 @@ void update_steps() {
     static std::string last_key = "?";
     if (key == last_key) return;
     last_key = key;
-    // Leaving a room for a menu and coming back shouldn't start its guide over.
-    static std::map<std::string, int> progress;
-    static std::string shown_key;
-    progress[shown_key] = g->steps_shown;
-    shown_key = key;
     g->room = room;
-    g->steps_shown = progress.count(key) ? progress[key] : 1;
+    g->step_key = key;
     g->steps = room.empty() ? std::vector<Step>() : guide_steps(room, f[2], f[3]);
+    g->steps_shown = std::min(std::max(1, (int)g->steps.size()), std::max(1, kept_step(key)));
+    g->steps_kept = g->steps_shown;
     g->scroll = 0;
     g->selected = ITEM_NEXT;
     g->dirty = true;
@@ -180,6 +198,7 @@ void slide_to(int x) {
 void show_next(int direction) {
     int most = std::max(1, (int)g->steps.size());
     g->steps_shown = std::min(most, std::max(1, g->steps_shown + direction));
+    keep_step(g->step_key);
     if (direction < 0) g->full = false;
     g->dirty = true;
 }

@@ -29,7 +29,7 @@ import upscale
 SCALE, BORDER, TILE = 4, 16, 256
 PACK_SIZE = 24 << 20
 GRAIN = 1.3  # How strong the added grain is next to the texture's own.
-KINDS = {"characters": 1, "eyes": 2}
+KINDS = {"characters": 1, "eyes": 2, "round": 3}
 
 
 def repeats(a, axis):

@@ -17,6 +17,7 @@
 #include <windows.h>
 #include "../third_party/minhook/include/MinHook.h"
 #include "scene.h"
+#include "contact.h"
 #include "shapes.h"
 #include "textures.h"
 #include "visuals.h"
@@ -49,7 +50,10 @@ static int skin_location = -1;  // Where the game tells the program for 3D model
 static unsigned skin_program;
 static BOOL model_program;      // The program for 3D models is in use.
 static BOOL new_picture;        // Nothing but scenery has been drawn since the screen was cleared.
-static float scene_match = 1, smooth_shapes = 1;
+static float scene_match = 1, smooth_shapes = 1, contact = 1;
+static BOOL models_drawn, contact_done;  // Since the screen was last cleared.
+static BOOL skinned;                    // The next model bends, so it is a character.
+static use_fn use_again;
 static enum texture_kind kind_in_use;  // As the shaders were last told.
 static int extra_location;
 static void (WINAPI *real_elements)(unsigned mode, int count, unsigned type, const void *indices);
@@ -434,17 +438,44 @@ static void read_settings(void) {
     tune[11] = 1 + (tune[11] - 1) * (depth < 1 ? depth : 1);
     scene_match = GetPrivateProfileIntA("Visuals", "SceneLight", 100, ini) / 100.0f;
     smooth_shapes = GetPrivateProfileIntA("Visuals", "SmoothShapes", 1, ini) != 0;
+    contact = GetPrivateProfileIntA("Visuals", "ContactShadows", 100, ini) / 100.0f * 0.75f;
     tune[15] *= GetPrivateProfileIntA("Visuals", "SurfaceDetail", 100, ini) / 100.0f;
     tune[7] *= GetPrivateProfileIntA("Visuals", "TextureSharpness", 100, ini) / 100.0f;
+}
+
+static void add_contact_shadows(void) {
+    static void (WINAPI *get_values)(unsigned program, int location, float *values);
+    static void (WINAPI *get)(unsigned name, int *value);
+    static int projection = -2;
+    contact_done = TRUE;
+    if (!enabled || contact <= 0) return;
+    if (projection == -2) {
+        location_fn find = (location_fn)(void *)real_get_proc("glGetUniformLocation");
+        get_values = (void *)real_get_proc("glGetUniformfv");
+        get = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetIntegerv");
+        projection = find && get_values && get ? find(skin_program, "uProjectionMatrix") : -1;
+    }
+    if (projection < 0) return;
+    int view[4] = {0};
+    get(0x0BA2, view);
+    // Portraits and the like are drawn to small pictures of their own first.
+    if (view[2] * 2 < GetSystemMetrics(SM_CXSCREEN)) { models_drawn = contact_done = FALSE; return; }
+    float m[16] = {0};
+    get_values(skin_program, projection, m);
+    draw_contact_shadows((void *)real_get_proc, m, contact, say);
 }
 
 static void use_common(use_fn real_use, unsigned program) {
     static DWORD last;
     static BOOL held;
-    real_use(program);
-    model_program = FALSE;
     int i = 0;
     while (i < 2 && (!program || program != ours[i].program)) i++;
+    // In rooms without characters, the scenery ends where the menus and text begin.
+    if (i < 2 && program != skin_program && models_drawn && !contact_done) add_contact_shadows();
+    real_use(program);
+    use_again = real_use;
+    model_program = FALSE;
+    skinned = FALSE;
     if (i == 2) return;
     DWORD now = GetTickCount();
     if (now - last >= 50) {
@@ -493,11 +524,13 @@ static void number_common(number_fn real_number, int location, int value) {
     if (new_picture && model_program && value > 0 && location == skin_location) {
         if (look_at_scene((void *)real_get_proc)) new_picture = FALSE;
     }
+    if (model_program && location == skin_location) skinned = value > 0;
     real_number(location, value);
 }
 
 static void WINAPI clear_hook(unsigned what) {
     if (what & 0x4000) new_picture = TRUE;  // The colours, not just the depth.
+    if (what & 0x100) models_drawn = contact_done = FALSE;
     real_clear(what);
 }
 
@@ -506,6 +539,13 @@ static void WINAPI clear_hook(unsigned what) {
 static void before_draw(void) {
     if (!model_program) return;
     enum texture_kind kind = texture_kind();
+    // Only the room gets contact shadows. On faces they would look like dirt.
+    BOOL character = skinned || kind == TEXTURE_CHARACTER || kind == TEXTURE_EYE;
+    if (character && models_drawn && !contact_done) {
+        add_contact_shadows();
+        use_again(skin_program);
+    }
+    if (!character) models_drawn = TRUE;
     if (kind == kind_in_use) return;
     kind_in_use = kind;
     const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN, 0};
