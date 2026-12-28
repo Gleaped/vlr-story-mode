@@ -27,7 +27,7 @@ const RoomName kRooms[] = {
 };
 
 enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE,
-              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_ROUND, ITEM_MOUTHS, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
+              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_LIGHTS, ITEM_ROUND, ITEM_MOUTHS, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -39,8 +39,8 @@ struct Overlay {
     bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
     int speed = 100, text_size = 100, steps_shown = 1, steps_kept = 1, width = 0, height = 0;
     float scale = 1;
-    bool picture = true;                     // The better picture, and its two amounts in percent.
-    int shading = 100, sharpness = 100;
+    bool picture = true;                     // The better picture, and its three amounts in percent.
+    int shading = 100, sharpness = 100, lights = 100;
     bool round = true;                       // Rounder characters.
     std::vector<wstring> backups;            // Newest first.
     int restore = -1;                        // Which of them to put back at the next launch, or -1.
@@ -223,6 +223,7 @@ void read_options() {
     g->round = number(L"Visuals", L"SmoothShapes", 1) != 0;
     g->shading = number(L"Visuals", L"CharacterShading", 100);
     g->sharpness = number(L"Visuals", L"TextureSharpness", 100);
+    g->lights = number(L"Visuals", L"Highlights", 100);
     g->backups.clear();
     wchar_t folder[MAX_PATH];
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", folder, MAX_PATH);
@@ -288,6 +289,7 @@ void activate(ItemId id) {
         break;
     case ITEM_SHADING: set_amount(&g->shading, L"CharacterShading", g->shading >= 150 ? 0 : g->shading + 10); break;
     case ITEM_SHARP: set_amount(&g->sharpness, L"TextureSharpness", g->sharpness >= 150 ? 0 : g->sharpness + 10); break;
+    case ITEM_LIGHTS: set_amount(&g->lights, L"Highlights", g->lights >= 150 ? 0 : g->lights + 10); break;
     case ITEM_ROUND:
         g->round = !g->round;
         ini_save(L"Visuals", L"SmoothShapes", g->round);
@@ -332,6 +334,7 @@ void adjust(int direction) {
     else if (g->selected == ITEM_SIZE) set_text_size(g->text_size + 10 * direction);
     else if (g->selected == ITEM_SHADING) set_amount(&g->shading, L"CharacterShading", g->shading + 10 * direction);
     else if (g->selected == ITEM_SHARP) set_amount(&g->sharpness, L"TextureSharpness", g->sharpness + 10 * direction);
+    else if (g->selected == ITEM_LIGHTS) set_amount(&g->lights, L"Highlights", g->lights + 10 * direction);
     else if (g->selected == ITEM_RESTORE) choose_restore(g->restore + direction);
     else {
         size_t i = selected_index(), other = i + direction;
@@ -566,7 +569,7 @@ void draw(Graphics &gr) {
     }
 
     // Options sit at the bottom, or follow a guide too long to leave room for them.
-    p.y = std::max(p.y, g->height - 720 * s - g->scroll);
+    p.y = std::max(p.y, g->height - 766 * s - g->scroll);
     float half = (p.w - 10 * s) / 2, top = p.y - 6 * s;
     p.y += p.text(L"Text speed", 18, white, true) + 4 * s;
     p.y += p.text(g->speed ? std::to_wstring(g->speed) + L"% of the game's speed" : L"Instant", 16, dim) + 10 * s;
@@ -587,6 +590,8 @@ void draw(Graphics &gr) {
         p.button(ITEM_SHADING, L"Character shading: " + std::to_wstring(g->shading) + L"%", 0, p.w);
         p.y += 46 * s;
         p.button(ITEM_SHARP, L"Sharpness: " + std::to_wstring(g->sharpness) + L"%", 0, p.w);
+        p.y += 46 * s;
+        p.button(ITEM_LIGHTS, L"HDR highlights: " + std::to_wstring(g->lights) + L"%", 0, p.w);
         p.y += 46 * s;
         p.button(ITEM_ROUND, wstring(L"Rounder characters: ") + (g->round ? L"On" : L"Off"), 0, p.w, g->round);
         p.y += 46 * s;
