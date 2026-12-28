@@ -4,12 +4,12 @@
 
 An AI model draws the finer edges. The result is then corrected until shrinking it
 gives the original back, pixel for pixel, so colours, shapes and lettering can't
-drift. Pictures where the model still strays too far from a plain enlargement are
-not written. Everything is listed in report.csv in the output folder.
+drift. Where the model strays too far from a plain enlargement, its result is mixed
+with that one until it doesn't. Everything is listed in report.csv in the output folder.
 
 The results are also collected in .pack files. Copy those to a folder named Textures
 next to VLRStoryMode.dll and the game shows them instead of the originals. The originals
-come from the game itself: with a folder named texture-dump there, every background
+come from the game itself: with a folder named save-originals there, every background
 you see is saved to it. Pictures made earlier are kept, so the script can be run again.
 
 The model comes from https://github.com/xinntao/Real-ESRGAN/releases. Needs numpy,
@@ -124,15 +124,24 @@ def match(big, original):
     return np.rint(big).astype(np.uint8)
 
 
+def distance(big, plain):
+    """How far two pictures are apart in the 64x64 area where they differ most."""
+    difference = np.abs(big - plain).mean(-1)
+    h, w = (n // 64 * 64 for n in difference.shape)
+    return difference[:h, :w].reshape(h // 64, 64, w // 64, 64).mean((1, 3)).max() if h and w else difference.mean()
+
+
 def upscale(session, picture):
     """Returns the larger picture, its largest error after shrinking, and how far it strays."""
     alpha = np.asarray(picture.getchannel("A"), np.float32)[..., None] if "A" in picture.getbands() else None
     original = np.asarray(picture.convert("RGB"), np.float32)
-    big = match(redraw(session, original), original)
+    drawn, plain = redraw(session, original), np.clip(enlarge(original), 0, 255)
+    big = match(drawn, original)
+    share = 1.0  # Of the model in the result.
+    while (stray := distance(big, plain)) > MAX_STRAY and share > 0.1:
+        share *= 0.95 * MAX_STRAY / stray
+        big = match(plain + (drawn - plain) * share, original)
     error = np.abs(np.rint(shrink(big.astype(np.float32))) - original).max()
-    difference = np.abs(big - np.clip(enlarge(original), 0, 255)).mean(-1)
-    h, w = (n // 64 * 64 for n in difference.shape)
-    stray = difference[:h, :w].reshape(h // 64, 64, w // 64, 64).mean((1, 3)).max() if h and w else difference.mean()
     if alpha is not None:  # See-through edges are only enlarged.
         big = np.concatenate([big, np.clip(enlarge(alpha), 0, 255).astype(np.uint8)], -1)
     return Image.fromarray(big), float(error), float(stray)

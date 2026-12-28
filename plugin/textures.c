@@ -7,7 +7,7 @@
 // tools/upscale.py makes the packs: "VLRT", the number of pictures, then for each its
 // checksum, position and size, followed by the pictures as PNG files.
 //
-// If a folder named "texture-dump" exists next to the plugin, the originals are written
+// If a folder named "save-originals" exists next to the plugin, the originals are written
 // there as <checksum>.bmp, ready for tools/upscale.py.
 #include <stdint.h>
 #include <stdio.h>
@@ -181,7 +181,7 @@ void load_textures(HMODULE self, void (*log)(const char *fmt, ...)) {
     if (!slash) return;
     slash[1] = 0;
     snprintf(folder, sizeof folder, "%sTextures\\", dir);
-    snprintf(dump, sizeof dump, "%stexture-dump\\", dir);
+    snprintf(dump, sizeof dump, "%ssave-originals\\", dir);
     if (GetFileAttributesA(dump) == INVALID_FILE_ATTRIBUTES) dump[0] = 0;
 
     pictures = malloc(MAX_PICTURES * sizeof *pictures);
