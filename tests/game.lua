@@ -13,8 +13,8 @@ function novel.setSkipMode(v)
 SHUTTER = {exist = false}
 thread = {yield = coroutine.yield}
 function wait(frames) for _ = 1, frames do coroutine.yield() end end
-map = {}
-function map.create(kind, places, zoom)
+local maps = {}  -- Loaded late, like in the game.
+function maps.create(kind, places, zoom)
   local bg = {}
   function bg:onSet() end
   function bg:last_frame() event("map: walk done") end
@@ -49,8 +49,12 @@ function save.load()
   end
 end
 start = {}
-function start.title(kind) event("title " .. kind) end
-perms = {[novel.setSkipMode] = "novel.setSkipMode", [start.title] = "start.title", [map.create] = "map.create"}
+function start.title(kind)
+  event("title " .. kind)
+  rawset(_G, "map", maps)
+  perms[maps.create] = "map.create"
+end
+perms = {[novel.setSkipMode] = "novel.setSkipMode", [start.title] = "start.title"}
 -- Same rule as the game's strict.lua.
 setmetatable(_G, {
   __newindex = function(t, n, v)
@@ -85,7 +89,7 @@ local script = coroutine.create(function()
   for _ = 1, 100 do coroutine.yield() end
   novel.setSkipMode(); event("speed after skip mode " .. MES.TEXT.SPEED)
   start.title(0); start.title(0)
-  walk(nil); walk(false)
+  wait(30); walk(nil); walk(false)
   GAME.in_novel, GAME.novel_script = true, "one"
   wait(20); event("unseen scene, skip mode " .. SKIP_MODE)
   GAME.skip_enable = true; wait(20); novel.setSkipMode(1); wait(20)

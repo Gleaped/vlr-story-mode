@@ -108,6 +108,7 @@ local function shorten_maps(mod)
   local map = global("map")
   if map == nil or map.create == nil then return end
   local create = map.create
+  if debug.getinfo(create, "S").source == debug.getinfo(1, "S").source then return end
   replace(map, "create", function(kind, places, zoom)
     local bg = create(kind, places, zoom)
     if mod.maps == 1 and zoom == nil then
@@ -146,10 +147,10 @@ if mod == nil then
     if kind == 0 and slot > 0 then load_slot(slot) end
     return title(kind)
   end)
-  shorten_maps(mod)
   return "installed"
 end
 mod.maps = MAPS
+shorten_maps(mod)  -- Every time, because the game loads its map script later than the rest.
 
 -- The game's own fast-forward, started for the player. The game says where it is
 -- allowed; where it isn't, it stops again. Turning it off by hand counts until the next scene.
