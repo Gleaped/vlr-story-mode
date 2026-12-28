@@ -245,6 +245,8 @@ static const char FRAGMENT_CODE[] =
     // Skin takes lighter shadows, kept a touch warm: a neutral one looks grey on it.
     "  float shade = clamp(1.0 - light, 0.0, 1.0);\n"
     "  light = mix(light, 1.0 - shade * 0.6 + max(light - 1.0, 0.0) * 0.5, skin);\n"
+    // So does anything painted white, such as white hair, which would turn grey.
+    "  if (light < 1.0) light = mix(light, 1.0 - shade * 0.55, smoothstep(0.75, 0.92, min(base.r, min(base.g, base.b))) * (1.0 - skin));\n"
     "  vec3 tint = mix(vec3(1.0), vec3(1.02, 0.99, 0.965), skin * clamp(shade * 2.5, 0.0, 1.0));\n"
     // Shaded parts take on a little of the room's colour, and so does the light along the edges.
     "  vec3 room = mix(vec3(1.0), vlrTune[4].rgb, vlrTune[4].a * vlrSkin);\n"
