@@ -20,12 +20,25 @@ enum { GL_FLOATS = 0x1406, GL_SHORTS = 0x1403, GL_TRIANGLES_ = 4, NORMAL = 1 };
 typedef struct { const uint8_t *corners; const void *indices; int count, corner_count; uint32_t sum; float (*directions)[3]; } model;
 
 static model models[MODELS];
-static struct {
-    void (WINAPI *attribute)(unsigned index, unsigned name, int *value);
-    void (WINAPI *place)(unsigned index, unsigned name, void **value);
-    void (WINAPI *pointer)(unsigned index, int size, unsigned type, unsigned char normalized, int stride, const void *data);
-    void (WINAPI *get)(unsigned name, int *value);
-} gl;
+// What the game last said about positions and directions. Asking the driver instead would
+// make it finish all its waiting work first, for every single object.
+static struct { int size, stride; unsigned type, buffer; const uint8_t *data; } given[2];
+static unsigned corner_buffer, index_buffer;
+static pointer_fn set_pointer;
+
+void note_pointer(unsigned index, int size, unsigned type, int stride, const void *data) {
+    if (index > NORMAL) return;
+    given[index].size = size;
+    given[index].type = type;
+    given[index].stride = stride;
+    given[index].data = data;
+    given[index].buffer = corner_buffer;
+}
+
+void note_buffer(unsigned target, unsigned name) {
+    if (target == 0x8892) corner_buffer = name;
+    if (target == 0x8893) index_buffer = name;
+}
 
 static uint32_t mix(uint32_t h, uint32_t v) { h = (h ^ v) * 0x9E3779B1u; return h ^ h >> 15; }
 
@@ -80,26 +93,13 @@ static void weld(model *m, int stride) {
     }
 }
 
-BOOL prepare_shape(void *get_proc, unsigned mode, int count, unsigned type, const void *indices, struct shape *was) {
-    PROC (WINAPI *find)(const char *) = get_proc;
-    if (!gl.get) {
-        gl.attribute = (void *)find("glGetVertexAttribiv");
-        gl.place = (void *)find("glGetVertexAttribPointerv");
-        gl.pointer = (void *)find("glVertexAttribPointer");
-        gl.get = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetIntegerv");
-    }
-    if (!gl.attribute || !gl.place || !gl.pointer || !gl.get || mode != GL_TRIANGLES_ || type != GL_SHORTS || !indices || count < 3) return FALSE;
-    int buffer = 0, element = 0, stride = 0, kind = 0, size = 0;
-    gl.get(0x8894, &buffer);
-    gl.get(0x8895, &element);
-    gl.attribute(NORMAL, 0x8624, &stride);
-    gl.attribute(NORMAL, 0x8625, &kind);
-    gl.attribute(NORMAL, 0x8623, &size);
-    if (buffer || element || stride < 24 || kind != GL_FLOATS || size != 3) return FALSE;
-    void *corners = NULL, *normals = NULL;
-    gl.place(0, 0x8645, &corners);
-    gl.place(NORMAL, 0x8645, &normals);
-    if (!corners || normals != (uint8_t *)corners + 12) return FALSE;
+BOOL prepare_shape(pointer_fn pointer, unsigned mode, int count, unsigned type, const void *indices, struct shape *was) {
+    set_pointer = pointer;
+    if (!pointer || mode != GL_TRIANGLES_ || type != GL_SHORTS || !indices || count < 3) return FALSE;
+    const uint8_t *corners = given[0].data, *normals = given[NORMAL].data;
+    int stride = given[NORMAL].stride;
+    if (given[0].buffer || given[NORMAL].buffer || index_buffer || corner_buffer || stride < 24 ||
+        given[NORMAL].type != GL_FLOATS || given[NORMAL].size != 3 || !corners || normals != corners + 12) return FALSE;
 
     model *m = &models[mix(mix(3, (uint32_t)(uintptr_t)corners), (uint32_t)(uintptr_t)indices) % MODELS];
     if (m->corners != corners || m->indices != indices || m->count != count) {
@@ -116,9 +116,9 @@ BOOL prepare_shape(void *get_proc, unsigned mode, int count, unsigned type, cons
     // Faces change their shape as they talk, and memory gets used again for other models.
     uint32_t sum = sum_up(corners, m->corner_count, stride);
     if (sum != m->sum) { weld(m, stride); m->sum = sum; }
-    gl.pointer(NORMAL, 3, GL_FLOATS, 0, 0, m->directions);
+    pointer(NORMAL, 3, GL_FLOATS, 0, 0, m->directions);
     *was = (struct shape){normals, stride};
     return TRUE;
 }
 
-void finish_shape(const struct shape *was) { gl.pointer(NORMAL, 3, GL_FLOATS, 0, was->stride, was->normals); }
+void finish_shape(const struct shape *was) { set_pointer(NORMAL, 3, GL_FLOATS, 0, was->stride, was->normals); }

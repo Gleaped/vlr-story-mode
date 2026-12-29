@@ -8,6 +8,7 @@
 #include <string.h>
 #include "../third_party/minhook/include/MinHook.h"
 #include "lips.h"
+#include "pace.h"
 #include "pads.h"
 #include "shared.h"
 #include "story_lua.h"
@@ -164,7 +165,9 @@ static int pcall_hook(void *L, int nargs, int nresults, int errfunc) {
     if (--depth == 0 && L == *lua_state && GetTickCount() - last_tick >= 50) {
         last_tick = GetTickCount();
         depth++;
+        LONGLONG start = pace_now();
         tick(L);
+        pace_add(PACE_SCRIPT, start);
         depth--;
     }
     return result;

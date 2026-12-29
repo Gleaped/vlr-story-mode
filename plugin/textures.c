@@ -11,6 +11,9 @@
 // for each, followed by the pictures. They are in the BC7 format that graphics cards read
 // directly, with every smaller size included, so loading a room takes no longer.
 //
+// "VLRK" is a small extra that says what some pictures are of: the number of them, then the
+// checksum and the kind of each. It saves making a large pack again just for that.
+//
 // If a folder named "save-originals" exists next to the plugin, the originals are written
 // there as <checksum>.bmp, ready for those tools.
 #include <stdint.h>
@@ -20,15 +23,17 @@
 #define COBJMACROS
 #include <initguid.h>
 #include <wincodec.h>
+#include "pace.h"
 #include "textures.h"
 #include "../third_party/minhook/include/MinHook.h"
 
 enum {
     MOST_WIDE = 1024, MOST_HIGH = 1088,
-    MAX_PICTURES = 8192, NAMES = 65536,
+    MAX_PICTURES = 8192, MAX_KINDS = 1024, NAMES = 65536,
     GL_TEXTURE_2D_ = 0x0DE1, GL_BGRA_ = 0x80E1, GL_8888_REV = 0x8367, GL_UNSIGNED_BYTE_ = 0x1401,
     GL_ROW_LENGTH = 0x0CF2, GL_MAX_LEVEL = 0x813D, GL_MAX_SIZE = 0x0D33,
-    GL_BC7 = 0x8E8C, GL_MIN_FILTER = 0x2801, GL_SMOOTH_FILTER = 0x2703, GL_ANISOTROPY = 0x84FE, GL_SIZE_BIAS = 0x8501,
+    GL_BINDING = 0x8069, GL_ACTIVE = 0x84E0,
+    GL_BC7 = 0x8E8C, GL_MIN_FILTER = 0x2801, GL_SMOOTH_FILTER = 0x2703, GL_MAKE_SIZES = 0x8191, GL_ANISOTROPY = 0x84FE, GL_SIZE_BIAS = 0x8501,
     SHARP_AT_AN_ANGLE = 16,  // Floors are seen at one.
 };
 
@@ -46,14 +51,20 @@ static void (WINAPI *real_parameter)(unsigned target, unsigned name, int value);
 static void (WINAPI *real_bind)(unsigned target, unsigned name);
 static void (WINAPI *float_parameter)(unsigned target, unsigned name, float value);
 static uint8_t ours[NAMES];     // By the driver's names for textures: 1 = replaced by blocks, plus the kind of picture times two.
+static uint8_t makes_sizes[NAMES];  // Textures whose smaller sizes the driver makes by itself, because the game asked.
 static unsigned bound;           // The texture in use on the unit being set up.
 static unsigned bounds[8], unit;  // The same for each unit; models show the one on the first.
 static int blocks_found, skip_w, skip_h;
 static void (WINAPI *get_integer)(unsigned name, int *value);
 static void (WINAPI *pixel_store)(unsigned name, int value);
 static picture *pictures;
+static struct { uint64_t id; uint32_t kind, unused; } kinds[MAX_KINDS];  // As it is in the file.
+static int kind_count;
 static int picture_count, pack_count;
-static char folder[MAX_PATH], dump[MAX_PATH], packs[512][64];
+static char folder[MAX_PATH], dump[MAX_PATH];
+static HANDLE packs[512];  // Kept open: opening a file can take long when a virus scanner looks at it.
+static DWORD drawing_thread;
+static void (WINAPI *real_unit)(unsigned unit);
 
 static uint64_t checksum(const uint8_t *p, int n) {
     uint64_t h = 0xCBF29CE484222325ull;
@@ -83,14 +94,19 @@ static int by_id(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+// The result stays ours and lasts until the next call. Only for the thread that hands over pictures.
 static uint8_t *read_picture(const picture *p) {
-    char path[MAX_PATH + 64];
-    snprintf(path, sizeof path, "%s%s", folder, packs[p->pack]);
-    FILE *f = fopen(path, "rb");
-    uint8_t *png = f ? malloc(p->size) : NULL;
-    if (png && (fseek(f, p->offset, SEEK_SET) || fread(png, 1, p->size, f) != p->size)) { free(png); png = NULL; }
-    if (f) fclose(f);
-    return png;
+    static uint8_t *room;
+    static uint32_t size;
+    if (size < p->size) {
+        free(room);
+        size = p->size + p->size / 4;
+        room = malloc(size);
+        if (!room) { size = 0; return NULL; }
+    }
+    OVERLAPPED at = {.Offset = p->offset};
+    DWORD got = 0;
+    return ReadFile(packs[p->pack], room, p->size, &got, &at) && got == p->size ? room : NULL;
 }
 
 // Decodes a PNG to blue, green, red, alpha. The result must be freed.
@@ -138,6 +154,9 @@ static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h
     uint8_t *data = read_picture(p), *at = data, *end = data + p->size;
     if (!data) return FALSE;
     // The game can only use so much memory. If it is getting tight, leave out the largest size.
+    // Ours come with their smaller sizes. Left to itself, the driver would unpack, shrink and
+    // pack every large texture again, which takes up to a quarter of a second each.
+    if (makes_sizes[bound]) real_parameter(target, GL_MAKE_SIZES, 0);
     MEMORYSTATUSEX memory = {.dwLength = sizeof memory};
     int first = GlobalMemoryStatusEx(&memory) && memory.ullAvailVirtual < 700u << 20 && p->levels > 3 ? 1 : 0;
     for (int i = 0; i < p->levels; i++) {
@@ -145,11 +164,10 @@ static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h
         if (lw < 1) lw = 1;
         if (lh < 1) lh = 1;
         int size = (lw + 3) / 4 * ((lh + 3) / 4) * 16;
-        if (at + size > end) { free(data); return FALSE; }
+        if (at + size > end) return FALSE;
         if (i >= first) upload_blocks(target, i - first, GL_BC7, lw, lh, 0, size, at);
         at += size;
     }
-    free(data);
     real_parameter(target, GL_MAX_LEVEL, p->levels - first - 1);
     real_parameter(target, GL_MIN_FILTER, GL_SMOOTH_FILTER);
     real_parameter(target, GL_ANISOTROPY, SHARP_AT_AN_ANGLE);
@@ -162,7 +180,41 @@ static BOOL upload_block_picture(const picture *p, unsigned target, int w, int h
 
 enum texture_kind texture_kind(void) { return bounds[0] < NAMES ? ours[bounds[0]] >> 1 : TEXTURE_PLAIN; }
 
+void textures_next_picture(void) {
+    drawing_thread = GetCurrentThreadId();
+    if (!get_integer) return;
+    int value = 0;
+    get_integer(GL_ACTIVE, &value);
+    unit = value - 0x84C0;
+    get_integer(GL_BINDING, &value);
+    bound = value;
+    if (unit < 8) bounds[unit] = bound;
+    if (!unit || !real_unit) return;
+    real_unit(0x84C0);
+    get_integer(GL_BINDING, &value);
+    bounds[0] = value;
+    real_unit(unit + 0x84C0);
+}
+
+// The same picture handed over again and again is a film or lettering, not worth a look each time.
+static BOOL keeps_changing(void) {
+    static struct { unsigned name, times; DWORD since; } seen[64];
+    DWORD now = GetTickCount();
+    int i = bound % 64;
+    if (seen[i].name != bound || now - seen[i].since > 2000) {
+        seen[i].name = bound;
+        seen[i].times = 0;
+        seen[i].since = now;
+    }
+    if (++seen[i].times <= 10) return FALSE;
+    seen[i].since = now;  // Until it has been left alone for two seconds.
+    return TRUE;
+}
+
+BOOL texture_has_sizes(unsigned target) { return target == GL_TEXTURE_2D_ && bound < NAMES && ours[bound]; }
+
 void texture_unit(unsigned number) {
+    if (drawing_thread && GetCurrentThreadId() != drawing_thread) return;
     unit = number;
     bound = unit < 8 ? bounds[unit] : 0;
 }
@@ -175,7 +227,6 @@ static BOOL upload_larger(unsigned target, int internal, int w, int h, const voi
     if (found->levels) return upload_block_picture(found, target, w, h);
     int big_w = 0, big_h = 0, limit = 0, row = 0;
     uint8_t *png = read_picture(found), *big = png ? decode(png, found->size, &big_w, &big_h) : NULL;
-    free(png);
     get_integer(GL_MAX_SIZE, &limit);
     // The shape must be the same, or the picture would be stretched.
     BOOL good = big && big_w <= limit && big_h <= limit && big_w * h == big_h * w;
@@ -193,7 +244,7 @@ static BOOL upload_larger(unsigned target, int internal, int w, int h, const voi
 }
 
 static void WINAPI bind_hook(unsigned target, unsigned name) {
-    if (target == GL_TEXTURE_2D_) {
+    if (target == GL_TEXTURE_2D_ && (!drawing_thread || GetCurrentThreadId() == drawing_thread)) {
         bound = name;
         if (unit < 8) bounds[unit] = name;
     }
@@ -201,6 +252,10 @@ static void WINAPI bind_hook(unsigned target, unsigned name) {
 }
 
 static void WINAPI parameter_hook(unsigned target, unsigned name, int value) {
+    if (target == GL_TEXTURE_2D_ && name == GL_MAKE_SIZES && bound < NAMES) {
+        makes_sizes[bound] = value != 0;
+        if (ours[bound]) return;
+    }
     if (target == GL_TEXTURE_2D_ && bound < NAMES && ours[bound]) {
         // Far away, a large texture needs its smaller sizes, or it flickers.
         if (name == GL_MIN_FILTER) value = GL_SMOOTH_FILTER;
@@ -211,24 +266,33 @@ static void WINAPI parameter_hook(unsigned target, unsigned name, int value) {
 }
 
 static void WINAPI image_hook(unsigned target, int level, int internal, int w, int h, int border, unsigned format, unsigned type, const void *data) {
+    LONGLONG start = pace_now();
+    if (target == GL_TEXTURE_2D_ && !level) {  // Rare enough to ask instead of trusting our own notes.
+        int value = 0;
+        get_integer(GL_BINDING, &value);
+        bound = value;
+    }
     if (target == GL_TEXTURE_2D_ && level && skip_w && bound < NAMES && ours[bound] &&
         w == (skip_w >> level ? skip_w >> level : 1) && h == (skip_h >> level ? skip_h >> level : 1)) return;
     if (target == GL_TEXTURE_2D_ && !level) {
         skip_w = 0;
         if (bound < NAMES && ours[bound]) { 
-            ours[bound] = 0;
+            ours[bound] = 0;  // Used for something else from now on.
             real_parameter(target, GL_MAX_LEVEL, 1000);
+            if (makes_sizes[bound]) real_parameter(target, GL_MAKE_SIZES, 1);
             if (float_parameter) float_parameter(target, GL_SIZE_BIAS, 0);
         }
     }
     if (data && target == GL_TEXTURE_2D_ && !level && !border && w > 0 && h > 0 && w <= MOST_WIDE && h <= MOST_HIGH &&
-        format == GL_BGRA_ && (type == GL_8888_REV || type == GL_UNSIGNED_BYTE_) && upload_larger(target, internal, w, h, data)) return;
+        format == GL_BGRA_ && (type == GL_8888_REV || type == GL_UNSIGNED_BYTE_) && !keeps_changing() &&
+        upload_larger(target, internal, w, h, data)) { pace_add(PACE_TEXTURES, start); return; }
+    pace_add(PACE_TEXTURES, start);
     real_image(target, level, internal, w, h, border, format, type, data);
 }
 
 static void read_pack(const char *name) {
     char path[MAX_PATH + 64];
-    if (pack_count == sizeof packs / sizeof packs[0] || strlen(name) >= sizeof packs[0]) return;
+    if (pack_count == sizeof packs / sizeof packs[0] ) return;
     snprintf(path, sizeof path, "%s%s", folder, name);
     FILE *f = fopen(path, "rb");
     if (!f) return;
@@ -245,6 +309,8 @@ static void read_pack(const char *name) {
             pictures[picture_count++] = (picture){b.id, b.offset, b.size, pack_count, b.w, b.h, b.levels, b.kind & 7};
             blocks_found++;
         }
+    } else if (read && !memcmp(head, "VLRK", 4)) {
+        for (uint32_t i = 0; i < head[1] && kind_count < MAX_KINDS && fread(&kinds[kind_count], sizeof kinds[0], 1, f) == 1; i++) kind_count++;
     } else if (read && !memcmp(head, "VLRT", 4)) {
         for (uint32_t i = 0; i < head[1] && picture_count < MAX_PICTURES && fread(entry, 4, 4, f) == 4; i++) {
             if (entry[2] > length || entry[3] > length - entry[2]) break;
@@ -252,7 +318,10 @@ static void read_pack(const char *name) {
         }
     }
     fclose(f);
-    if (picture_count > before) strcpy(packs[pack_count++], name);
+    if (picture_count == before) return;
+    packs[pack_count] = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_RANDOM_ACCESS, NULL);
+    if (packs[pack_count] == INVALID_HANDLE_VALUE) picture_count = before;
+    else pack_count++;
 }
 
 static BOOL hook(HMODULE gl, const char *name, void *ours, void **real) {
@@ -276,6 +345,7 @@ void textures_ready(PROC (WINAPI *get_proc)(const char *name)) {
     static BOOL asked;
     if (asked) return;
     asked = TRUE;
+    real_unit = (void *)get_proc("glActiveTexture");
     const char *(WINAPI *text)(unsigned) = (void *)GetProcAddress(GetModuleHandleA("opengl32.dll"), "glGetString");
     const char *known = text ? text(0x1F03) : NULL;
     if (known && !strstr(known, "texture_compression_bptc")) { say("this graphics card can't show the larger textures"); return; }
@@ -303,6 +373,10 @@ void load_textures(HMODULE self, void (*log)(const char *fmt, ...)) {
         FindClose(search);
     }
     qsort(pictures, picture_count, sizeof *pictures, by_id);
+    for (int i = 0; i < kind_count; i++) {
+        picture key = {.id = kinds[i].id}, *of = bsearch(&key, pictures, picture_count, sizeof key, by_id);
+        if (of) of->kind = kinds[i].kind & 7;
+    }
     if (!picture_count && !dump[0]) return;
     BOOL hooked = hook_uploads();
     say("larger pictures: %d backgrounds and %d others in %d packs%s", picture_count - blocks_found, blocks_found, pack_count, hooked ? "" : ", but the game's pictures can't be reached");

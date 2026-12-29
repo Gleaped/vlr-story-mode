@@ -19,6 +19,7 @@
 #include "scene.h"
 #include "contact.h"
 #include "highlights.h"
+#include "pace.h"
 #include "shapes.h"
 #include "textures.h"
 #include "visuals.h"
@@ -43,6 +44,9 @@ static attach_fn real_attach[2];
 static use_fn real_use[2];
 static number_fn real_number[2];
 static clear_fn real_clear, real_unit[2];
+static pointer_fn real_pointer[2];
+static attach_fn real_buffer[2];
+static clear_fn real_sizes[2];
 static PROC (WINAPI *real_get_proc)(const char *name);
 // The game's programs for 3D models and for pictures, in the order they were made.
 static struct { unsigned shader, program; int location; } ours[2];
@@ -218,7 +222,7 @@ static const char PICTURE_DECL[] = SETTINGS_DECL TEXTURE_CODE
 
 static const char FRAGMENT_CODE[] =
     "\n{\n"
-    " if (vlrTune[0].x * vlrTune[3].w > 0.0 && vlrSkin < 0.5 && vlrTune[5].z < 0.5 && vlrTune[5].w < 0.5)\n"
+    " if (vlrTune[0].x * vlrTune[3].w > 0.0 && vlrSkin < 0.5 && vlrTune[5].z < 0.5 && vlrTune[5].w > 0.5)\n"
     "  outColor.rgb *= max(0.0, 1.0 + vlrTune[3].w * vlrGrain(uTextureUnit, varTexCoord0.xy));\n"
     " float amount = vlrTune[0].x * mix(vlrTune[3].y, 1.0, vlrSkin);\n"
     " if (amount > 0.0 && dot(vlrNormal, vlrNormal) > 1e-6) {\n"
@@ -470,7 +474,9 @@ static void add_contact_shadows(void) {
     if (view[2] * 2 < GetSystemMetrics(SM_CXSCREEN)) { models_drawn = contact_done = FALSE; return; }
     float m[16] = {0};
     get_values(skin_program, projection, m);
+    LONGLONG start = pace_now();
     draw_contact_shadows((void *)real_get_proc, m, contact, say);
+    pace_add(PACE_PICTURE, start);
 }
 
 static void use_common(use_fn real_use, unsigned program) {
@@ -571,15 +577,17 @@ static void before_draw(void) {
     if (!character) models_drawn = models_waiting = TRUE;
     if (kind == kind_in_use) return;
     kind_in_use = kind;
-    const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, kind != TEXTURE_PLAIN && kind != TEXTURE_PRINTED, kind == TEXTURE_PRINTED};
+    const float values[4] = {kind == TEXTURE_CHARACTER, smooth_shapes, texture_is_shaped(kind), kind == TEXTURE_ROUGH};
     set_uniform(extra_location, 1, values);
 }
 
 static void WINAPI elements_hook(unsigned mode, int count, unsigned type, const void *indices) {
     before_draw();
     struct shape was;
-    BOOL shaped = model_program && enabled && smooth_shapes > 0 && kind_in_use != TEXTURE_PLAIN && kind_in_use != TEXTURE_PRINTED &&
-                  prepare_shape((void *)real_get_proc, mode, count, type, indices, &was);
+    LONGLONG start = pace_now();
+    BOOL shaped = model_program && enabled && smooth_shapes > 0 && texture_is_shaped(kind_in_use) &&
+                  prepare_shape(real_pointer[0] ? real_pointer[0] : real_pointer[1], mode, count, type, indices, &was);
+    pace_add(PACE_SHAPES, start);
     real_elements(mode, count, type, indices);
     if (shaped) finish_shape(&was);
 }
@@ -601,6 +609,16 @@ static void WINAPI number_1(int l, int v) { number_common(real_number[1], l, v);
 static void WINAPI unit_0(unsigned unit) { texture_unit(unit - 0x84C0); real_unit[0](unit); }
 static void WINAPI unit_1(unsigned unit) { texture_unit(unit - 0x84C0); real_unit[1](unit); }
 
+#define POINTER_ARGS unsigned index, int size, unsigned type, unsigned char normalized, int stride, const void *data
+static void WINAPI pointer_0(POINTER_ARGS) { note_pointer(index, size, type, stride, data); real_pointer[0](index, size, type, normalized, stride, data); }
+static void WINAPI pointer_1(POINTER_ARGS) { note_pointer(index, size, type, stride, data); real_pointer[1](index, size, type, normalized, stride, data); }
+static void WINAPI buffer_0(unsigned target, unsigned name) { note_buffer(target, name); real_buffer[0](target, name); }
+static void WINAPI buffer_1(unsigned target, unsigned name) { note_buffer(target, name); real_buffer[1](target, name); }
+
+// The larger textures come with all their sizes; making them again would hold up the game.
+static void WINAPI sizes_0(unsigned target) { if (!texture_has_sizes(target)) real_sizes[0](target); }
+static void WINAPI sizes_1(unsigned target) { if (!texture_has_sizes(target)) real_sizes[1](target); }
+
 static PROC WINAPI get_proc_hook(const char *name) {
     PROC p = real_get_proc(name);
     if (!p || (ULONG_PTR)name < 0x10000) return p;
@@ -617,6 +635,12 @@ static PROC WINAPI get_proc_hook(const char *name) {
         {"glActiveTextureARB", (void *)unit_1, (void **)&real_unit[1]},
         {"glUniform1i", (void *)number_0, (void **)&real_number[0]},
         {"glUniform1iARB", (void *)number_1, (void **)&real_number[1]},
+        {"glVertexAttribPointer", (void *)pointer_0, (void **)&real_pointer[0]},
+        {"glVertexAttribPointerARB", (void *)pointer_1, (void **)&real_pointer[1]},
+        {"glGenerateMipmap", (void *)sizes_0, (void **)&real_sizes[0]},
+        {"glGenerateMipmapEXT", (void *)sizes_1, (void **)&real_sizes[1]},
+        {"glBindBuffer", (void *)buffer_0, (void **)&real_buffer[0]},
+        {"glBindBufferARB", (void *)buffer_1, (void **)&real_buffer[1]},
     };
     for (size_t i = 0; i < sizeof wanted / sizeof *wanted; i++)
         if (!strcmp(name, wanted[i].name)) {

@@ -118,7 +118,8 @@ void draw_contact_shadows(void *get_proc, const float m[16], float strength, voi
     glGetIntegerv(ACTIVE, &unit);
     glActiveTexture(UNIT);
     glGetIntegerv(TEXTURE_BINDING, &bound);
-    while (glGetError()) {}
+    static int checks = 8;  // Asking makes the graphics card and us wait for each other.
+    while (checks && glGetError()) {}
     if (!texture) glGenTextures(1, &texture);
     glBindTexture(TEXTURE_2D, texture);
     if (width != view[2] || height != view[3]) {
@@ -129,7 +130,8 @@ void draw_contact_shadows(void *get_proc, const float m[16], float strength, voi
         for (int i = 0; i < 5; i++) glTexParameteri(TEXTURE_2D, settings[i][0], settings[i][1]);
         log("contact shadows: %dx%d, lens %g %g %g, %g %g", width, height, a, b, s, sx, sy);
     } else glCopyTexSubImage2D(TEXTURE_2D, 0, 0, 0, view[0], view[1], width, height);
-    unsigned error = glGetError();
+    unsigned error = checks ? glGetError() : 0;
+    if (checks) checks--;
     if (error) {
         log("contact shadows: can't read the depth, 0x%x", error);
         state = -1;

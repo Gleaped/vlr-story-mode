@@ -12,7 +12,8 @@ the game: with a folder named save-originals next to the plugin, all textures yo
 are saved to it. Move those of characters to a subfolder named "characters", and their eyes
 and eyelashes to one named "eyes": characters get no grain, and the plugin rounds off and
 lights every part it knows to be theirs. Textures in one named "round" are rounded off too, and
-those in one named "printed" (doors with arrows, signs, screens) get none of the plugin's grain.
+those in one named "printed" (doors with arrows, signs, screens) get crisp edges. Only
+those in one named "rough" (walls, floors, ceilings) get grain, here and in the plugin.
 
 Needs numpy, pillow, onnx, onnxruntime and etcpak. A large set takes hours without a
 graphics card. Pictures made earlier are kept, so the script can be run again.
@@ -31,7 +32,7 @@ PACK_SIZE = 24 << 20
 LIGHT = np.array([0.3, 0.59, 0.11], np.float32)
 MAX_STRAY = 14.0 # Average difference from a plain enlargement in the worst 64x64 area.
 GRAIN = 1.3  # How strong the added grain is next to the texture's own.
-KINDS = {"characters": 1, "eyes": 2, "round": 3, "printed": 4}
+KINDS = {"characters": 1, "eyes": 2, "round": 3, "printed": 4, "rough": 5}
 
 
 def repeats(a, axis):
@@ -213,7 +214,7 @@ def main():
         value, kind = upscale.checksum(picture), KINDS.get(path.parent.name, 0)
         result = target / f"{value:016x}.blocks"
         if not result.exists():
-            big = upscale_texture(session, np.array(picture.convert("RGBA")), value & 0xFFFFFFFF, not kind)
+            big = upscale_texture(session, np.array(picture.convert("RGBA")), value & 0xFFFFFFFF, kind == KINDS["rough"])
             data, levels = blocks(big)
             result.write_bytes(struct.pack("<4H", big.shape[1], big.shape[0], levels, kind) + data)
             print(path.name, flush=True)

@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <string.h>
 #include "highlights.h"
+#include "pace.h"
+#include "textures.h"
 #include "../third_party/minhook/include/MinHook.h"
 
 enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING = 0x8069, ACTIVE = 0x84E0, UNIT = 0x84C0, FRAMEBUFFER_BINDING = 0x8CA6, RGB8 = 0x8051 };
@@ -103,8 +105,15 @@ static BOOL screen_is_hdr(void) {
 
 static DWORD WINAPI watch_screen(void *unused) {
     (void)unused;
-    for (;; Sleep(2000)) {  // The game can move to another screen, or HDR can be switched.
-        BOOL hdr = window && screen_is_hdr();
+    // The game can move to another screen, or HDR can be switched. Asking about HDR can make
+    // every program's pictures wait, so after the start only seldom.
+    HMONITOR last = NULL;
+    for (int i = 0;; Sleep(1000)) {
+        HMONITOR screen = window ? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) : NULL;
+        if (!screen) continue;
+        if (screen != last) { last = screen; i = 0; }
+        if (i++ > 3 && i % 60) continue;
+        BOOL hdr = screen_is_hdr();
         if (hdr != on_hdr) say("highlights: HDR %s", hdr ? "on" : "off");
         on_hdr = hdr;
     }
@@ -178,10 +187,12 @@ void remember_scene(enum scene_part part) {
     glGetIntegerv(0x0BA2, view);
     // Portraits and the like are drawn to small pictures of their own first.
     if (target || width <= 0 || view[2] * 2 < width) return;
+    LONGLONG start = pace_now();
     glGetIntegerv(TEXTURE_BINDING, &bound);
     copy(1);
     glBindTexture(TEXTURE_2D, bound);
     have_scene = part;
+    pace_add(PACE_PICTURE, start);
 }
 
 static void finish_picture(void) {
@@ -195,9 +206,11 @@ static void finish_picture(void) {
     if (have_scene) glBindTexture(TEXTURE_2D, names[1]);
     glActiveTexture(UNIT);
     glGetIntegerv(TEXTURE_BINDING, &bound[0]);
-    while (glGetError()) {}
+    static int checks = 8;  // Asking makes the graphics card and us wait for each other.
+    while (checks && glGetError()) {}
     copy(0);
-    unsigned error = glGetError();
+    unsigned error = checks ? glGetError() : 0;
+    if (checks) checks--;
     if (error) {
         say("highlights: can't read the picture, 0x%x", error);
         state = -1;
@@ -229,10 +242,16 @@ static BOOL WINAPI swap_hook(HDC dc) {
         window = w;
         width = r.right;
         height = r.bottom;
+        LONGLONG start = pace_now();
         if (wanted()) finish_picture();
+        pace_add(PACE_PICTURE, start);
     }
     have_scene = SCENE_NONE;
-    return real_swap(dc);
+    LONGLONG before = pace_now();
+    BOOL result = real_swap(dc);
+    pace_frame(before, pace_now(), say);
+    textures_next_picture();
+    return result;
 }
 
 void highlights_ready(void *get_proc, void (*log)(const char *fmt, ...)) {
