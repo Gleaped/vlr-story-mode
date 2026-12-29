@@ -39,11 +39,9 @@ No game files are replaced. The launcher loads the plugin into the running game.
 | Change a value | D-pad left/right | Ctrl + Left/Right |
 | Select | A (Cross) | Ctrl + Enter |
 | Scroll | Right stick | Mouse wheel |
-| Play with the guide still showing | B (Circle) | Just play |
-| Return to the panel | Tap L3+R3 | |
-| Close | Tap L3+R3 in the panel | Tap Ctrl+G |
+| Close | B (Circle), or tap L3+R3 | Tap Ctrl+G |
 
-While a controller is working the panel, its buttons don't reach the game. The mouse works too. Keys, hold time and everything else can be changed in `VLRLauncher.ini`.
+While the panel is open, controllers work only the panel; once it closes and you let go of the buttons, they work only the game. With keyboard and mouse you can keep playing with the guide showing. The mouse works too. Keys, hold time and everything else can be changed in `VLRLauncher.ini`.
 
 ### Streaming to another device
 

@@ -27,7 +27,7 @@ const RoomName kRooms[] = {
 };
 
 enum ItemId { ITEM_NEXT, ITEM_PREV, ITEM_ALL, ITEM_SOLVE, ITEM_SOLVE_FILE, ITEM_SPEED, ITEM_SIZE,
-              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_LIGHTS, ITEM_ROUND, ITEM_MOUTHS, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_PLAY, ITEM_CLOSE };
+              ITEM_PICTURE, ITEM_SHADING, ITEM_SHARP, ITEM_LIGHTS, ITEM_ROUND, ITEM_MOUTHS, ITEM_MAPS, ITEM_SEEN, ITEM_LOAD, ITEM_RESTORE, ITEM_CLOSE };
 struct Item { ItemId id; RectF box; };
 
 const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
@@ -35,7 +35,7 @@ const int kMinSpeed = 10, kMaxSpeed = 1000;  // Above the maximum means instant.
 struct Overlay {
     HANDLE game = NULL; DWORD pid = 0; VlrShared *shared = nullptr; wstring ini;
     HWND wnd = NULL, game_wnd = NULL;
-    // With `controller` set, the pad works the panel instead of the game.
+    // While the panel is open a pad works only the panel. `controller`: one is being used.
     bool open = false, controller = false, dirty = true, full = false, autoload = false, dragging = false;
     int speed = 100, text_size = 100, steps_shown = 1, steps_kept = 1, width = 0, height = 0;
     float scale = 1;
@@ -52,6 +52,7 @@ struct Overlay {
     RectF slider;
     RECT area = {};           // Visible part of the game window, on screen.
     int hint = 0;             // How far along holding the combination is, in percent.
+    bool pad_hint = false;    // It is a controller's.
     float scroll = 0, scroll_max = 0;
     bool free_scroll = false; // The player scrolled away from the selected item.
     bool highlight = false;   // Show the selection to keyboard players too.
@@ -260,12 +261,6 @@ void set_open(bool open) {
     log_line(open ? L"Panel opened" : L"Panel closed");
 }
 
-// Sends the controller to the panel, or back to the game with the panel still showing.
-void set_controller(bool on) {
-    g->controller = on;
-    g->dirty = true;
-}
-
 void activate(ItemId id) {
     g->selected = id;
     g->dirty = true;
@@ -279,7 +274,7 @@ void activate(ItemId id) {
     case ITEM_SOLVE: case ITEM_SOLVE_FILE:
         g->shared->solve = id == ITEM_SOLVE ? 1 : 2;
         g->selected = ITEM_NEXT;
-        set_controller(false);  // The game carries on from here.
+        if (g->controller) set_open(false);  // The game carries on from here.
         break;
     case ITEM_SPEED: break;
     case ITEM_SIZE: set_text_size(g->text_size >= 200 ? 80 : g->text_size + 10); break;
@@ -311,7 +306,6 @@ void activate(ItemId id) {
         g->autoload = !g->autoload;
         ini_save(L"Launcher", L"LoadLatestSave", g->autoload);
         break;
-    case ITEM_PLAY: set_controller(false); break;
     case ITEM_CLOSE: set_open(false); break;
     }
 }
@@ -570,7 +564,7 @@ void draw(Graphics &gr) {
 
     // Options sit at the bottom, or follow a guide too long to leave room for them.
     p.y = std::max(p.y, g->height - 766 * s - g->scroll);
-    float half = (p.w - 10 * s) / 2, top = p.y - 6 * s;
+    float top = p.y - 6 * s;
     p.y += p.text(L"Text speed", 18, white, true) + 4 * s;
     p.y += p.text(g->speed ? std::to_wstring(g->speed) + L"% of the game's speed" : L"Instant", 16, dim) + 10 * s;
     g->slider = RectF(p.x, p.y, p.w, 26 * s);
@@ -613,11 +607,10 @@ void draw(Graphics &gr) {
     }
     p.button(ITEM_LOAD, wstring(L"Open latest save at launch: ") + (g->autoload ? L"On" : L"Off"), 0, p.w, g->autoload);
     p.y += 46 * s;
-    if (g->controller) p.button(ITEM_PLAY, L"Keep open and play", 0, half);
-    p.button(ITEM_CLOSE, L"Close", g->controller ? half + 10 * s : 0, g->controller ? half : p.w);
+    p.button(ITEM_CLOSE, L"Close and play", 0, p.w);
     p.y += 46 * s;
-    p.y += p.text(g->controller ? wstring(L"D-pad: choose   A: select   B: keep open and play")
-                                : L"Controller: tap " + g->pad_name + L". Keyboard: Ctrl + arrows and Enter.", 13, dim);
+    p.y += p.text(g->controller ? wstring(L"D-pad: choose   A: select   B: close and play")
+                                : wstring(L"Controller: D-pad and A. Keyboard: Ctrl + arrows and Enter."), 13, dim);
     g->scroll_max = std::max(0.f, p.y + g->scroll + 10 * s - g->height);
 }
 
@@ -791,7 +784,7 @@ void poll_mouse() {
 
 enum { GO_UP = 1, GO_DOWN = 2, GO_LEFT = 4, GO_RIGHT = 8, GO_SELECT = 16, GO_BACK = 32 };
 
-// The combination: held it opens the panel, tapped it closes or returns to it.
+// The combination: held it opens the panel, tapped it closes it.
 void poll_combo(bool keys, bool pad, DWORD now) {
     static bool was_down = false, used = false;
     static DWORD since = 0, last = 0;
@@ -802,18 +795,18 @@ void poll_combo(bool keys, bool pad, DWORD now) {
     if (combo && !was_down) {
         since = now;
         used = g->open;
-        if (g->open && pad && !g->controller) set_controller(true);
-        else if (g->open) set_open(false);
+        if (g->open) set_open(false);
     }
     if (combo && !used && now - since >= (DWORD)g->hold_ms) {
         used = true;
         set_open(true);
-        set_controller(pad);
+        g->controller = pad;
     }
     // Show that the combination was noticed, once it is clearly being held.
     int held = combo && !used && !g->open ? (int)(now - since) : 0;
     int hint = held >= 400 && g->hold_ms > 800 ? std::max(1, held * 100 / g->hold_ms) : 0;
     if (hint && !g->hint) log_line(L"Holding to open the panel (%ls)", pad ? L"controller" : L"keyboard");
+    if (pad || !combo) g->pad_hint = pad;
     if (hint != g->hint) { g->hint = hint; g->dirty = true; }
     was_down = combo;
 }
@@ -831,11 +824,16 @@ void poll_input() {
     poll_combo(keys, pad_combo, now);
 
     // Buttons of the combination must be let go before they count by themselves.
-    static bool settling = false;
+    static bool settling = false, settling_all = false;
     settling = pad_combo || (settling && (pad.buttons & g->pad));
 
     int go = 0;
-    if (g->open && g->controller && !settling) {
+    bool touched = pad.buttons || std::abs(pad.left_y) > 20000 || std::abs(pad.right_y) > 20000;
+    if (g->open && !g->controller && !settling && touched) {  // Opened with the keyboard: this first press only shows the selection.
+        g->controller = g->dirty = settling_all = true;
+    }
+    settling_all = settling_all && touched;
+    if (g->open && g->controller && !settling && !settling_all) {
         if (pad.buttons & XINPUT_GAMEPAD_DPAD_UP || pad.left_y > 20000) go |= GO_UP;
         if (pad.buttons & XINPUT_GAMEPAD_DPAD_DOWN || pad.left_y < -20000) go |= GO_DOWN;
         if (pad.buttons & XINPUT_GAMEPAD_DPAD_LEFT) go |= GO_LEFT;
@@ -872,7 +870,7 @@ void poll_input() {
     if (fresh & GO_LEFT) adjust(-1);
     if (fresh & GO_RIGHT) adjust(1);
     if (fresh & GO_SELECT) activate(g->selected);
-    if (fresh & GO_BACK) set_controller(false);
+    if (fresh & GO_BACK) set_open(false);
 }
 
 // Tells the plugin which part of the screen the panel covers.
@@ -938,7 +936,8 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
         DWORD now = GetTickCount();
         if (!o.open) {
             static bool noted = false;
-            shared->panel_in_use = 0;
+            // Holding the combination isn't meant for the game either.
+            shared->panel_in_use = o.hint && o.pad_hint ? (now ? now : 1) : 0;
             share_panel(false);
             if (o.hint && o.dirty && find_area(&o.area)) { o.dirty = false; render_hint(); noted = true; }
             else if (!o.hint && noted) { noted = false; ShowWindow(o.wnd, SW_HIDE); }
@@ -951,7 +950,7 @@ extern "C" void run_overlay(HANDLE game, DWORD game_pid, VlrShared *shared, cons
             hidden = hide;
             if (hide) ShowWindow(o.wnd, SW_HIDE); else o.dirty = true;
         }
-        shared->panel_in_use = o.controller && !hidden ? (now ? now : 1) : 0;
+        shared->panel_in_use = !hidden ? (now ? now : 1) : 0;
         RECT area;
         if (find_area(&area) && !EqualRect(&area, &o.area)) { o.area = area; o.dirty = true; }
         if (o.dirty && !hidden) { o.dirty = false; render(); }

@@ -21,20 +21,28 @@ static VlrShared *shared;
 static xinput_fn real_xinput;
 static joy_fn real_joy;
 static di_state_fn real_di_state;
+static void (*say)(const char *fmt, ...);
+
+// TRUE while the controls belong to the panel.
+static BOOL panel_active(void) {
+    DWORD in_use = shared->panel_in_use;
+    // The launcher keeps renewing this, so a crash there can't lock the controls. It may have
+    // done so just after we looked at the clock, hence the signed comparison.
+    return in_use && (LONG)(GetTickCount() - in_use) < 1000;
+}
 
 // Records what a controller is doing. TRUE if the game must not see it: while the
-// panel is in use, and after that until every button has been let go.
+// panel is in use, and after that until everything has been let go.
 static BOOL report(int source, DWORD buttons, int left_y, int right_y) {
     static BOOL draining[PAD_SOURCES];
     volatile PadReport *pad = &shared->pads[source];
-    DWORD now = GetTickCount(), in_use = shared->panel_in_use;
+    DWORD now = GetTickCount();
     pad->buttons = buttons;
     pad->left_y = left_y;
     pad->right_y = right_y;
     pad->tick = now ? now : 1;
-    // The launcher keeps renewing this, so a crash there can't lock the controls.
-    if (in_use && now - in_use < 1000) return draining[source] = TRUE;
-    if (!buttons) draining[source] = FALSE;
+    if (panel_active()) return draining[source] = TRUE;
+    if (!buttons && abs(left_y) < 12000 && abs(right_y) < 12000) draining[source] = FALSE;
     return draining[source];
 }
 
@@ -118,6 +126,87 @@ static MMRESULT WINAPI joy_hook(UINT id, JOYINFOEX *info) {
     return result;
 }
 
+// The game asks Steam for its controls first: named ones such as BUTTON_A and Stick_L, one at a
+// time, through version 4 of Steam's controller interface. None of the functions above see those.
+typedef struct { BYTE pressed, active; } SteamButton;
+#pragma pack(push, 1)
+typedef struct { int mode; float x, y; BYTE active; } SteamStick;
+#pragma pack(pop)
+#define STEAM_CALL __attribute__((thiscall))
+typedef SteamButton *(STEAM_CALL *steam_button_fn)(void *, SteamButton *, UINT64, UINT64);
+typedef SteamStick *(STEAM_CALL *steam_stick_fn)(void *, SteamStick *, UINT64, UINT64);
+enum { STEAM_BUTTON = 9, STEAM_STICK = 12 };  // Places in the interface's table.
+static steam_button_fn real_steam_button;
+static steam_stick_fn real_steam_stick;
+
+// As report(), for one named control of one controller.
+static BOOL hold_back(UINT64 pad, UINT64 control, BOOL stick, BOOL pressed) {
+    static struct { UINT64 pad, control; BOOL stick, draining; } known[128];
+    static int count;
+    int i = 0;
+    while (i < count && (known[i].control != control || known[i].pad != pad || known[i].stick != stick)) i++;
+    if (i == count) {
+        if (count == ARRAYSIZE(known)) return panel_active();
+        if (!count) say("controllers: the game reads them through Steam");
+        known[i].pad = pad;
+        known[i].control = control;
+        known[i].stick = stick;
+        count++;
+    }
+    if (panel_active()) known[i].draining = TRUE;
+    else if (!pressed) known[i].draining = FALSE;
+    static BOOL said;
+    if (known[i].draining && pressed && !said) { said = TRUE; say("controllers: Steam's buttons are kept for the panel"); }
+    return known[i].draining;
+}
+
+static SteamButton *STEAM_CALL steam_button_hook(void *self, SteamButton *out, UINT64 pad, UINT64 control) {
+    SteamButton *result = real_steam_button(self, out, pad, control);
+    if (hold_back(pad, control, FALSE, result->pressed)) result->pressed = 0;
+    return result;
+}
+
+static SteamStick *STEAM_CALL steam_stick_hook(void *self, SteamStick *out, UINT64 pad, UINT64 control) {
+    SteamStick *result = real_steam_stick(self, out, pad, control);
+    if (hold_back(pad, control, TRUE, result->x * result->x + result->y * result->y > 0.1f)) result->x = result->y = 0;
+    return result;
+}
+
+static BOOL replace_entry(void **entry, void *with) {
+    DWORD old;
+    if (!VirtualProtect(entry, sizeof *entry, PAGE_READWRITE, &old)) return FALSE;
+    *entry = with;
+    VirtualProtect(entry, sizeof *entry, old, &old);
+    return TRUE;
+}
+
+void watch_steam_pads(void) {
+    typedef int(__cdecl *handle_fn)(void);
+    typedef void *(__cdecl *create_fn)(const char *);
+    typedef void *(__cdecl *controller_fn)(void *, int, int, const char *);
+    handle_fn user = NULL, pipe = NULL;
+    create_fn create = NULL;
+    controller_fn get = NULL;
+    HMODULE steam = GetModuleHandleW(L"steam_api.dll");
+    if (steam) {
+        *(FARPROC *)&user = GetProcAddress(steam, "SteamAPI_GetHSteamUser");
+        *(FARPROC *)&pipe = GetProcAddress(steam, "SteamAPI_GetHSteamPipe");
+        *(FARPROC *)&create = GetProcAddress(steam, "SteamInternal_CreateInterface");
+        *(FARPROC *)&get = GetProcAddress(steam, "SteamAPI_ISteamClient_GetISteamController");
+    }
+    if (!user || !pipe || !create || !get) { say("controllers: no Steam interface"); return; }
+    for (int i = 0; i < 600 && !user(); i++) Sleep(100);  // Until the game has connected to Steam.
+    void *client = user() ? create("SteamClient017") : NULL;
+    void *controller = client ? get(client, user(), pipe(), "SteamController004") : NULL;
+    if (!controller) { say("controllers: Steam's interface can't be reached"); return; }
+    void **table = *(void ***)controller;  // Shared with the object the game holds.
+    real_steam_button = (steam_button_fn)table[STEAM_BUTTON];
+    real_steam_stick = (steam_stick_fn)table[STEAM_STICK];
+    BOOL b = replace_entry(&table[STEAM_BUTTON], (void *)steam_button_hook);
+    BOOL s = replace_entry(&table[STEAM_STICK], (void *)steam_stick_hook);
+    say("controllers: steam buttons=%d sticks=%d", b, s);
+}
+
 // Swaps one of the game's imported functions; returns the original. Doing it in
 // the import table keeps Steam Input's own hook on the function working.
 static void *replace_import(const char *dll, const char *name, WORD ordinal, void *with) {
@@ -165,6 +254,7 @@ static BOOL hook_directinput(void) {
 
 void watch_pads(VlrShared *memory, void (*log)(const char *fmt, ...)) {
     shared = memory;
+    say = log;
     // Set the originals first: the game may call a replacement straight away.
     HMODULE xinput = GetModuleHandleW(L"xinput1_3.dll"), winmm = GetModuleHandleW(L"winmm.dll");
     if (xinput) *(FARPROC *)&real_xinput = GetProcAddress(xinput, (LPCSTR)2);

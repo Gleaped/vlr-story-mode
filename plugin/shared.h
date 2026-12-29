@@ -21,7 +21,7 @@ typedef struct {
     // Launcher to plugin.
     volatile LONG text_delay;     // Milliseconds per letter; the game's own value is 50.
     volatile LONG autoload_slot;  // Save slot to load at the title screen, or 0.
-    volatile DWORD panel_in_use;  // GetTickCount, renewed while the controller belongs to the panel, else 0.
+    volatile DWORD panel_in_use;  // GetTickCount, renewed while controllers belong to the panel, else 0.
     volatile LONG solve;          // 1 or 2 to solve the open puzzle with that answer; the plugin clears it.
     volatile LONG skip_maps;      // 1 to cut the walks across the map short.
     volatile LONG skip_seen;      // 1 to fast-forward by itself where the game allows it.

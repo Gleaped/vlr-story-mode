@@ -29,6 +29,27 @@ __asm__(
     ".fill fake_load + 0x17 - ., 1, 0x90\n"
     "call _luaL_loadbuffer\n");
 
+typedef struct { BYTE pressed, active; } SteamButton;
+#pragma pack(push, 1)
+typedef struct { int mode; float x, y; BYTE active; } SteamStick;
+#pragma pack(pop)
+__declspec(dllimport) void *SteamAPI_ISteamClient_GetISteamController(void *, int, int, const char *);
+
+static void show_steam_controls(void) {
+    static void ***controller;
+    static WORD last;
+    static int last_y;
+    if (!controller) controller = SteamAPI_ISteamClient_GetISteamController(NULL, 1, 1, "SteamController004");
+    SteamButton *(__attribute__((thiscall)) *button)(void *, SteamButton *, UINT64, UINT64) = (void *)(*controller)[9];
+    SteamStick *(__attribute__((thiscall)) *stick)(void *, SteamStick *, UINT64, UINT64) = (void *)(*controller)[12];
+    SteamButton b;
+    SteamStick s;
+    WORD bits = 0;
+    for (int i = 0; i < 16; i++) if (button(controller, &b, 7, 1u << i)->pressed) bits |= 1 << i;
+    int y = (int)(stick(controller, &s, 7, 1)->y * 100);
+    if (bits != last || y != last_y) printf("game sees steam %04x stick %d\n", last = bits, last_y = y);
+}
+
 // Prints each change in the controls the game sees, from the stand-in controller DLLs.
 static void show_controls(void) {
     static IDirectInputDevice8A *device;
@@ -63,6 +84,7 @@ int main(void) {
     int top = lua_gettop(g_state);
     for (int i = 0; i < 1100; i++) {
         show_controls();
+        show_steam_controls();
         lua_getglobal(g_state, "frame");
         lua_pushinteger(g_state, i);
         if (g_pcall(g_state, 1, 0, 0)) { printf("frame error: %s\n", lua_tostring(g_state, -1)); return 1; }

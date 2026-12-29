@@ -265,6 +265,7 @@ static DWORD WINAPI start(void *self) {
         SetWindowLongPtrA(window, GWLP_WNDPROC, (LONG_PTR)window_proc);
     }
     log_line("window: %d", window != NULL);
+    watch_steam_pads();
     return 0;
 }
 

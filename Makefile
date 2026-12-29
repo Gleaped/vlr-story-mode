@@ -32,7 +32,8 @@ build/fake/ze2.exe: $(wildcard tests/*) | build
 	mkdir -p build/fake
 	$(CC) $(CFLAGS) -shared -static -o build/fake/XINPUT1_3.dll tests/fake_xinput.c tests/xinput1_3.def
 	$(CC) $(CFLAGS) -shared -static -o build/fake/DINPUT8.dll tests/fake_dinput.c tests/dinput8.def
-	$(CC) -O1 -w -I$(LUA_SRC) -o $@ tests/fake_game.c $(filter-out %/lua.c %/luac.c %/print.c,$(wildcard $(LUA_SRC)/*.c)) -static -lxinput1_3 -ldinput8
+	$(CC) $(CFLAGS) -shared -static -o build/fake/steam_api.dll tests/fake_steam.c
+	$(CC) -O1 -w -I$(LUA_SRC) -o $@ tests/fake_game.c $(filter-out %/lua.c %/luac.c %/print.c,$(wildcard $(LUA_SRC)/*.c)) -static -lxinput1_3 -ldinput8 build/fake/steam_api.dll
 	cp tests/game.lua build/fake/
 
 clean:

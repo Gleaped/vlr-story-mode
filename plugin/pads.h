@@ -6,3 +6,5 @@
 
 // Call as early as possible, after MH_Initialize.
 void watch_pads(VlrShared *shared, void (*log)(const char *fmt, ...));
+// Call after that, from a thread of our own: it waits until the game has started Steam.
+void watch_steam_pads(void);
